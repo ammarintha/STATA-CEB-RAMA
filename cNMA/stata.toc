@@ -1,0 +1,4 @@
+v 3
+d 'CNMA': module for component network meta-analysis
+d
+p cnma

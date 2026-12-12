@@ -1,0 +1,29 @@
+v 3
+d cnma: Stata module for component network meta-analysis
+d
+d  cNMA decomposes treatment effects in a network meta-analysis
+d  into their constituent component effects under an additive
+d  model, using multivariate meta-regression via mvmeta.
+d
+d  Version 2.5  07dec2026
+d  Author: Ammarin Thakkinstian, Mahidol University, Thailand
+d
+f cnma.ado
+f cnma.sthlp
+f cnma_forest.ado
+f cnma_forest.sthlp
+f cnma_interact.ado
+f cnma_map.ado
+f cnma_map.sthlp
+f cnma_rank.ado
+f cnma_rank.sthlp
+f cnma_smdfix.ado
+f cnma_smdfix_forest.ado
+f cnma_smdfix_interact.ado
+f cnma_smdfix_map.ado
+f cnma_smdfix_qtest.ado
+f cnma_smdfix_rank.ado
+f cnma_smdfix_test.ado
+f cnma_test.ado
+f cnma_test.sthlp
+e
