@@ -1,8 +1,9 @@
 {smcl}
-{* *! version 2.1  02nov2026}{...}
-{vieweralsosee "cnma_rank" "help cnma_rank"}{...}
-{vieweralsosee "cnma_test" "help cnma_test"}{...}
+{* *! version 2.5  07dec2026}{...}
 {vieweralsosee "cnma_map" "help cnma_map"}{...}
+{vieweralsosee "cnma_forest" "help cnma_forest"}{...}
+{vieweralsosee "cnma_test" "help cnma_test"}{...}
+{vieweralsosee "cnma_rank" "help cnma_rank"}{...}
 {vieweralsosee "mvmeta" "help mvmeta"}{...}
 {vieweralsosee "network" "help network"}{...}
 {title:Title}
@@ -47,7 +48,8 @@
 {synopthdr:model_options}{...}
 {synoptline}
 {synopt:{opth mea:sure(string)}}effect measure: {bf:md} (default), {bf:smd}, {bf:or}, {bf:rr}, {bf:rd}, {bf:hr}; optional when {cmd:se()} is supplied (Format C){p_end}
-{synopt:{opth meth:od(string)}}estimation method: {bf:reml} (default), {bf:ml}, {bf:fegls}{p_end}
+{synopt:{opth meth:od(string)}}estimation method: {bf:reml} (default) or {bf:ml}{p_end}
+{synopt:{opt commontau(#)}}between-study correlation rho for {cmd:bscovariance(exch rho)}; default 0.5; use 0 for common tau^2 (see Remarks){p_end}
 {synopt:{opt level(#)}}confidence level; default is {cmd:c(level)}{p_end}
 {synoptline}
 
@@ -77,12 +79,14 @@ automatically from treatment names: two names joined by an underscore
 Estimation uses {cmd:mvmeta} (multivariate meta-analysis) with exchangeable
 between-study covariance (bscovariance exch 0) and REML by default.
 Additivity constraints are passed as linear constraints on the fixed effects.
-The command requires {cmd:network} and {cmd:mvmeta} to be installed.
+The command requires {help network:network meta} and {cmd:mvmeta} to be installed.
 
 {pstd}
-After {cmd:cnma} you may call {help cnma_rank} to compute surface-under-the-
-cumulative-ranking-curve (SUCRA) for components, {help cnma_test} to test
-the additivity assumption, and {help cnma_map} to draw a component network map.
+After {cmd:cnma} you may call {help cnma_map} to draw a component network map,
+{help cnma_forest} to produce a forest plot of component effects,
+{help cnma_test} to test the additivity assumption, and
+{help cnma_rank} to compute surface-under-the-cumulative-ranking-curve (SUCRA)
+for components.
 These post-estimation commands can be called in any order after {cmd:cnma}
 without re-running {cmd:cnma}.
 
@@ -244,8 +248,29 @@ responsible for the scale of pre-computed effect sizes; {cmd:measure()} is
 used only for the display header in that case.
 
 {phang}{opth meth:od(string)} specifies the estimation method passed to
-{cmd:mvmeta}: {bf:reml} (restricted maximum likelihood, default), {bf:ml}
-(maximum likelihood), or {bf:fegls} (fixed-effects GLS).
+{cmd:mvmeta}.
+
+{phang2}{bf:reml} (the default) uses restricted maximum likelihood.
+
+{phang2}{bf:ml} uses maximum likelihood.  ML is likely to underestimate the
+variance, so REML is usually preferred.  Under {bf:reml} the LR test of
+additivity is approximate because sNMA and cNMA differ in their number of
+fixed-effect parameters; use {bf:method(ml)} for an exact test.
+
+
+{phang}{opt commontau(#)} sets the between-study correlation rho passed to
+{cmd:mvmeta} as {cmd:bscovariance(exch rho)}.  The default is {cmd:commontau(0.5)},
+which uses an exchangeable structure appropriate for multi-arm trials.
+Specify {cmd:commontau(0)} to request a single common tau^2 across all
+contrasts ({cmd:bscovariance(exch 0)}), matching the approach used by R's
+{bf:netcomb()} function.  {bf:Important:} {cmd:commontau(0)} is not supported
+when additivity constraints are present (i.e. when any component has no
+single-component arm in the data and the anchor approach is required).
+In that case {cmd:mvmeta} rejects {cmd:bscovariance(exch 0)} combined with
+{cmd:constraints()}, and {cmd:cnma} will exit with an informative error.
+Use {cmd:commontau(0.0001)} as a near-zero approximation that is
+numerically equivalent but avoids the incompatibility; or simply omit
+{cmd:commontau()} to use the default {cmd:exch 0.5}.
 
 {phang}{opt level(#)} sets the confidence level; default is {cmd:c(level)}.
 
@@ -278,9 +303,10 @@ substrings split by the underscore.  For example:
 {p2colreset}{...}
 
 {pstd}
-Additivity constraints are added for each combination treatment.  Components
-that appear only in combination treatments (no single-component arm observed
-in any study) generate a warning and their constraints are omitted.
+Additivity constraints are added for each combination treatment.  When every
+arm that contains a component is a multi-component arm (no pure single-component
+arm is observed in any study), {cmd:cnma} automatically applies the
+{it:anchor approach} -- see {bf:Remarks} below for details.
 
 
 {title:Estimation}
@@ -291,7 +317,7 @@ variables _y_TRT and variance-covariance variables _S_TRT and _S_TRT1_TRT2),
 {cmd:cnma} calls:
 
 {phang2}{cmd:mvmeta _y _S, vars(...)}{break}
-{cmd:bscovariance(exch 0) constraints(...) longparm suppress(uv mm)}{break}
+{cmd:bscovariance(exch 0.5) constraints(...) longparm suppress(uv mm)}{break}
 {cmd:method(reml)}
 
 {pstd}
@@ -352,18 +378,23 @@ exchangeable covariance) is the REML estimate of the between-study variance.
 {pstd}
 All post-estimation commands below can be run in any order after {cmd:cnma}
 without re-running {cmd:cnma}. Running {cmd:cnma_test} does not overwrite
-the {cmd:cnma} results, so {cmd:cnma_map} and {cmd:cnma_rank} remain usable
-immediately after {cmd:cnma_test}.{p_end}
+the {cmd:cnma} results, so {cmd:cnma_map}, {cmd:cnma_forest}, and
+{cmd:cnma_rank} remain usable immediately after {cmd:cnma_test}.{p_end}
 
-{phang}{cmd:cnma_rank} [{it:options}] -- compute SUCRA for components; type
-{cmd:help cnma_rank} for details.{p_end}
+{phang}{cmd:cnma_map} [{it:options}] -- draw a component network map showing
+which components co-occur across studies; type {cmd:help cnma_map} for
+details.{p_end}
+
+{phang}{cmd:cnma_forest} [{it:options}] -- produce a forest plot of component
+effect-size estimates with confidence intervals; type {cmd:help cnma_forest}
+for details.{p_end}
 
 {phang}{cmd:cnma_test} [{it:options}] -- test the additivity assumption via
 likelihood-ratio and fixed-effects tests; type {cmd:help cnma_test} for
 details.{p_end}
 
-{phang}{cmd:cnma_map} [{it:options}] -- draw a component network map showing
-which components co-occur across studies; type {cmd:help cnma_map} for
+{phang}{cmd:cnma_rank} [{it:options}] -- compute surface-under-the-cumulative-
+ranking-curve (SUCRA) for components; type {cmd:help cnma_rank} for
 details.{p_end}
 
 
@@ -490,25 +521,95 @@ cause an error.
 
 {pstd}{bf:Exchangeable between-study covariance}{p_end}
 {pstd}
-{cmd:mvmeta} is called with {cmd:bscovariance(exch 0)}, which assumes a single
-common tau^2 across all outcomes.  For complex networks with many treatments
-this is a regularising assumption that aids convergence.
+{cmd:cnma} calls {cmd:mvmeta} with {cmd:bscovariance(exch 0.5)} by default
+(exchangeable between-study covariance, appropriate for multi-arm trials).
+Specify {cmd:commontau(#)} to change the between-study correlation rho.
+Use {cmd:commontau(0)} to request {cmd:bscovariance(exch 0)}, which imposes
+a single common tau^2 across all contrasts (rho = 0, zero correlation),
+matching R's {bf:netcomb()} approach.
 
-{pstd}{bf:REML and the additivity LR test}{p_end}
+{pstd}{bf:Estimating when no single-component arm exists (anchor approach)}{p_end}
 {pstd}
-{cmd:cnma} reports a likelihood-ratio test of additivity comparing the
-log-likelihoods of the standard NMA (sNMA) and the component NMA (cNMA).
-Under REML, this test is approximate because the two models have different
-numbers of fixed-effect parameters (treatment effects are partitioned before
-tau^2 is estimated), making the restricted log-likelihoods not strictly
-comparable.  For an exact LR test use {cmd:method(ml)}.
+In some networks a component appears only as part of combination treatments --
+no study has a pure single-component arm for it.  For example, component B
+may exist only as A_B, never as B alone.  In this situation the standard
+additivity constraint (effect of A_B = effect of A + effect of B) is not
+directly identifiable from a single-arm estimate of B.
 
-{pstd}{bf:FE additivity test}{p_end}
 {pstd}
-A fixed-effects (FE) additivity test is also reported.  Under FE (no
-between-study heterogeneity), the test is exact and based on a chi-squared
-distribution with degrees of freedom equal to the number of combinations minus
-the number of components plus one.
+{cmd:cnma} handles this automatically via the {it:anchor approach}:
+
+{p 8 12 2}1.  {cmd:cnma} designates one observed combination treatment that
+contains the unidentified component as the {it:anchor} -- typically the
+combination with the most data.{p_end}
+
+{p 8 12 2}2.  The unconstrained standard NMA (sNMA) estimates the effect of
+the anchor combination directly.{p_end}
+
+{p 8 12 2}3.  The additivity constraint is applied to the remaining
+combination treatments using the anchor as the reference point.{p_end}
+
+{p 8 12 2}4.  After estimation, {cmd:lincom} recovers the individual
+component effect from the anchor: e.g. effect(B) = effect(A_B) - effect(A).{p_end}
+
+{pstd}
+No special option is needed.  When the anchor approach is invoked, {cmd:cnma}
+prints a note identifying which combination was selected as the anchor and
+which component effect was derived from it.  The derived component effect and
+its confidence interval are reported alongside directly estimated components
+in the results table.
+
+{pstd}
+{bf:Note:} {cmd:commontau(0)} is not supported when the anchor approach is
+active; see the limitation note below.
+
+{pstd}{bf:Limitation of commontau(0) with the anchor approach}{p_end}
+{pstd}
+When one or more components have no single-component arm in the data,
+{cmd:cnma} uses the {it:anchor approach}: it frees a multi-component
+anchor combination in the sNMA and applies additivity constraints
+to the cNMA via {cmd:mvmeta}'s {cmd:constraints()} option.
+In this situation, {cmd:bscovariance(exch 0)} is {bf:not supported} by
+{cmd:mvmeta}: when rho = 0, {cmd:mvmeta} treats the response equations as
+independent, which is incompatible with the cross-equation additivity
+constraints.  {cmd:cnma} detects this conflict and exits with an
+informative message.
+
+{pstd}
+Two workarounds are available:
+
+{p 8 12 2}1.  Use {cmd:commontau(0.0001)}: a correlation of 0.0001 is
+numerically indistinguishable from zero in practice, keeps the equations
+jointly estimated, and allows {cmd:constraints()} to be applied.{p_end}
+
+{p 8 12 2}2.  Omit {cmd:commontau()} entirely (recommended): the default
+{cmd:exch 0.5} is statistically appropriate for multi-arm trials and is
+fully compatible with additivity constraints.{p_end}
+
+{pstd}{bf:Estimation method and tau^2}{p_end}
+{pstd}
+{cmd:cnma} supports two estimation methods via {cmd:method()}:
+
+{p2colset 9 20 20 2}{...}
+{p2col:{bf:reml}}Restricted maximum likelihood (default).  tau^2 is
+re-estimated under the additivity constraints; it may differ from the
+sNMA tau^2.  The LR test of additivity is approximate under REML
+because the restricted log-likelihoods of the sNMA and cNMA models are
+not directly comparable (they have different numbers of fixed-effect
+parameters).{p_end}
+{p2col:{bf:ml}}Full maximum likelihood.  Gives an exact LR test of
+additivity.  Use {cmd:method(ml)} when a formal test of the additivity
+assumption is the primary goal.{p_end}
+{p2colreset}{...}
+
+{pstd}
+{bf:Note on tau^2 differences between sNMA and cNMA:}
+Under REML or ML, tau^2 is independently estimated in each model.
+The additivity constraints alter the likelihood surface, so tau^2(cNMA)
+often differs from tau^2(sNMA).  This is expected statistical behaviour,
+not a problem.  To impose a single common tau^2 across both models,
+re-run with {cmd:commontau(0)} (when no anchor approach is needed) or
+{cmd:commontau(0.0001)} (when additivity constraints are present).
 
 
 {title:References}
@@ -519,6 +620,27 @@ methods and illustration in three systematic reviews.  {it:Res Synth Methods},
 11(3):360-374.  doi:10.1002/jrsm.1397
 
 {phang}
+Rucker G, Petropoulou M, Schwarzer G (2020).  Network meta-analysis of
+multicomponent interventions.  {it:Biom J}, 62(3):808-821.
+doi:10.1002/bimj.201800167
+
+{phang}
+Rucker G, Schmitz S, Schwarzer G (2021).  Component network meta-analysis
+compared to a matching method in a disconnected network: a case study.
+{it:Biom J}, 63(2):447-461.  doi:10.1002/bimj.201900339
+
+{phang}
+Tsokani S, Seitidis G, Mavridis D (2023).  Component network meta-analysis in
+a nutshell.  {it:BMJ Evid Based Med}, 28(3):183.
+doi:10.1136/bmjebm-2021-111906
+
+{phang}
+Petropoulou M, Rucker G, Weibel S, Kranke P, Schwarzer G (2023).  Model
+selection for component network meta-analysis in connected and disconnected
+networks: a simulation study.  {it:BMC Med Res Methodol}, 23(1):140.
+doi:10.1186/s12874-023-01959-9
+
+{phang}
 White IR (2011).  Multivariate random-effects meta-regression: Updates to
 mvmeta.  {it:Stata J}, 11(2):255-270.
 
@@ -526,17 +648,30 @@ mvmeta.  {it:Stata J}, 11(2):255-270.
 White IR, Barrett JK, Jackson D, Higgins JP (2012).  Consistency and
 inconsistency in network meta-analysis: model estimation using multivariate
 meta-regression.  {it:Res Synth Methods}, 3(2):111-125.
+doi:10.1002/jrsm.1045
 
 
 {title:Author}
 
 {pstd}
-Ammarin Thakkinstian, Faculty of Medicine, Ramathibodi Hospital, Mahidol
-University, Bangkok, Thailand.  ammarin.tha@mahidol.ac.th
+Ammarin Thakkinstian, Department of Clinical Epidemiology and Biostatistics,
+Faculty of Medicine, Ramathibodi Hospital, Mahidol University, Bangkok,
+Thailand.  Email: ammarin.tha@mahidol.ac.th
+
+
+{title:How to cite}
+
+{phang}
+Thakkinstian A (2026).  cNMA: A Stata package for component network
+meta-analysis using a frequentist approach (Version 2.5, 07dec2026)
+[Computer software].  Department of Clinical Epidemiology and Biostatistics,
+Faculty of Medicine, Ramathibodi Hospital, Mahidol University, Bangkok,
+Thailand.  https://github.com/[your-github-repo]/cnma
 
 
 {title:Also see}
 
 {psee}
-Online: {helpb cnma_rank}, {helpb cnma_test}, {helpb mvmeta}, {helpb network}
+Online: {helpb cnma_map}, {helpb cnma_forest}, {helpb cnma_test}, {helpb cnma_rank},
+{helpb mvmeta}, {help network:network meta}
 {p_end}

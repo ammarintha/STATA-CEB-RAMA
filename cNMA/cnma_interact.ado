@@ -1,7 +1,16 @@
-*! cnma_interact v1.1 — post-estimation command for cnma
+*! cnma_interact v1.5 — post-estimation command for cnma
+*! version 1.5  10dec2026  Ammarin Thakkinstian
+*! Changes from v1.4: hyphen->underscore fix in y_vars, s2_typical, constraint
+*!   builder and column-finding loops (treatment names like anti-inf/fin-preg).
+*!   Backward compatible: subinstr("alp","-","_",.) = "alp" unchanged.
+*! Changes from v1.3: I^2(%) for sNMA row in model-comparison table (read
+*!   e(I2_sNMA), global fallback, compute from tau2_sNMA+s2_typical if missing)
+*! Changes from v1.1: s2_typical/I^2 computation (adaptive threshold, components
+*!   only); I^2 column in model-comparison table; _meth_opt_int pattern for
+*!   mvmeta method; capture drop __* after use; method fallback for precomputed
 program define cnma_interact, eclass
     syntax [anything] [, LEVel(cilevel) noLRtest ]
-    if !inlist("`e(cmd)'", "cnma", "cnma_dicho") error 301
+    if "`e(cmd)'" != "cnma" error 301
 
     // Save cnma estimates so we can restore them after mvmeta overwrites e()
     tempname _cnma_ests
@@ -42,26 +51,45 @@ program define cnma_interact, eclass
     local n_free : word count `free_combos'
 
     local meth      `"`e(method_test)'"'
+    if `"`meth'"' == "" local meth "ml"   // safe fallback for precomputed path
     local comps     `"`e(components)'"'
     local nonref    `"`e(nonref_list)'"'
     local ref       `"`e(reference)'"'
     local cf        `"`e(contrasts_file)'"'
     local y_varlist `"`e(nonref_list)'"'  // nonref_list mirrors _y_ col order
+    // Save extra metadata needed if cnma_smdfix_test runs again after cnma_interact
+    local _y_vars     `"`e(y_vars)'"'
+    local _bscov_opt  `"`e(bscov_opt)'"'
+    local _obs_combos `"`e(obs_combos)'"'
     local ll_cNMA    = e(ll_cNMA)
     local ll_sNMA    = e(ll_sNMA)
     local tau2_sNMA  = e(tau2_sNMA)
     local tau2_cNMA  = e(tau2_cNMA)
+    local I2_sNMA    = e(I2_sNMA)         // may be missing; computed below if needed
+    local I2_cNMA    = e(I2_cNMA)         // may be missing; computed below if needed
+    // Fallback: globals set by cnma_smdfix_test precomputed branch
+    if missing(`ll_cNMA')   & `"${cnma_test_ll_cNMA}"'  != "" local ll_cNMA   = ${cnma_test_ll_cNMA}
+    if missing(`ll_sNMA')   & `"${cnma_test_ll_sNMA}"'  != "" local ll_sNMA   = ${cnma_test_ll_sNMA}
+    if missing(`tau2_sNMA') & `"${cnma_test_tau2_sNMA}"' != "" local tau2_sNMA = ${cnma_test_tau2_sNMA}
+    if missing(`tau2_cNMA') & `"${cnma_test_tau2_cNMA}"' != "" local tau2_cNMA = ${cnma_test_tau2_cNMA}
+    if missing(`I2_sNMA')   & `"${cnma_test_I2_sNMA}"'  != "" local I2_sNMA   = ${cnma_test_I2_sNMA}
+    if missing(`I2_cNMA')   & `"${cnma_test_I2_cNMA}"'  != "" local I2_cNMA   = ${cnma_test_I2_cNMA}
+    // Clean up globals
+    capture macro drop cnma_test_ll_sNMA cnma_test_ll_cNMA cnma_test_tau2_sNMA ///
+        cnma_test_tau2_cNMA cnma_test_I2_sNMA cnma_test_I2_cNMA
     local n_combos  : word count `all_combos'
 
-    if "`level'" == "" local level = e(level)
     if missing(`level') local level = c(level)
     local alpha  = (100 - `level') / 100
     local z_crit = invnormal(1 - `alpha' / 2)
 
     // Reconstruct y_varlist as space-separated _y_TREAT names
+    // Convert hyphens to underscores: treatment names like anti-inf are stored
+    // as _y_anti_inf in the contrasts file (Stata variable names can't have hyphens)
     local y_vars ""
     foreach nr of local nonref {
-        local y_vars "`y_vars' _y_`nr'"
+        local _nr_v = subinstr("`nr'", "-", "_", .)
+        local y_vars "`y_vars' _y_`_nr_v'"
     }
 
     if `"`cf'"' == "" | !fileexists(`"`cf'"') {
@@ -70,10 +98,68 @@ program define cnma_interact, eclass
     }
 
     // Determine mvmeta method
-    local mvmeta_meth = cond("`meth'" == "ml", "ml", "reml")
+    // When meth="both" or "ml", use ML — LR tests require ML likelihoods;
+    // ll_sNMA/ll_cNMA in e() are from ML so interaction model must match.
+    local mvmeta_meth = cond("`meth'" == "reml", "reml", "ml")
+    local _meth_opt_int = cond("`mvmeta_meth'" == "ml", "ml", "")
 
     preserve
     qui use `"`cf'"', clear
+    capture drop __*     // remove frozen tempvar names from saved file
+
+    // ---- Compute typical within-study variance (for I^2) ----
+    // Use COMPONENT treatments only (not combinations): combination treatments
+    // have no direct data in cnma_precomputed — all their _S values are
+    // augmented/indirect and would inflate s2_typical to millions.
+    // Also apply adaptive threshold (min x 1000) within each component to
+    // exclude any augmented rows that exist for component treatments too.
+    local _ss = 0
+    local _ns = 0
+    local _p_y : word count `comps'
+    forvalues _j = 1/`_p_y' {
+        local _yj : word `_j' of `comps'
+        if substr("`_yj'", 1, 3) == "_y_" {
+            local _yvar "`_yj'"
+            local _sfx = substr("`_yj'", 4, .)
+        }
+        else {
+            // Convert hyphens to underscores for Stata variable name validity
+            local _sfx = subinstr("`_yj'", "-", "_", .)
+            local _yvar "_y_`_sfx'"
+        }
+        local _svar ""
+        capture confirm variable _S_`_sfx'_`_sfx'
+        if _rc == 0 {
+            local _svar "_S_`_sfx'_`_sfx'"
+        }
+        else {
+            capture confirm variable _S_`_j'_`_j'
+            if _rc == 0 local _svar "_S_`_j'_`_j'"
+        }
+        if "`_svar'" == "" continue
+        // First pass: get minimum to set adaptive threshold
+        capture qui sum `_svar' if !missing(`_yvar')
+        if _rc | r(N) == 0 continue
+        local _threshold = r(min) * 1000
+        // Second pass: sum only genuine within-study variances
+        capture qui sum `_svar' if !missing(`_yvar') & `_svar' <= `_threshold'
+        if !_rc & r(N) > 0 {
+            local _ss = `_ss' + r(sum)
+            local _ns = `_ns' + r(N)
+        }
+    }
+    local s2_typical = cond(`_ns' > 0, `_ss' / `_ns', .)
+
+    // If I2_sNMA not stored in e(), compute from tau2_sNMA and s2_typical
+    if missing(`I2_sNMA') & !missing(`tau2_sNMA') & !missing(`s2_typical') ///
+        & (`tau2_sNMA' + `s2_typical') > 0 {
+        local I2_sNMA = `tau2_sNMA' / (`tau2_sNMA' + `s2_typical') * 100
+    }
+    // If I2_cNMA not stored in e(), compute from tau2_cNMA and s2_typical
+    if missing(`I2_cNMA') & !missing(`tau2_cNMA') & !missing(`s2_typical') ///
+        & (`tau2_cNMA' + `s2_typical') > 0 {
+        local I2_cNMA = `tau2_cNMA' / (`tau2_cNMA' + `s2_typical') * 100
+    }
 
     // Rebuild ALL additivity constraints, then drop those for free_combos
     // Constraint expression for combo C1_C2: [_y_C1_C2]_cons - [_y_C1]_cons - [_y_C2]_cons = 0
@@ -102,9 +188,12 @@ program define cnma_interact, eclass
                 local t2 = substr("`t2'",`us'+1,.)
             }
         }
-        local con_expr "[_y_`combo']_cons"
+        // Convert hyphens to underscores in combo and part names for valid Stata var refs
+        local _vcombo = subinstr("`combo'", "-", "_", .)
+        local con_expr "[_y_`_vcombo']_cons"
         foreach part of local parts {
-            local con_expr "`con_expr' - [_y_`part']_cons"
+            local _vpart = subinstr("`part'", "-", "_", .)
+            local con_expr "`con_expr' - [_y_`_vpart']_cons"
         }
         local ++con_n_int
         constraint define `con_n_int' `con_expr' = 0
@@ -115,13 +204,13 @@ program define cnma_interact, eclass
     if `con_n_int' > 0 {
         qui mvmeta _y _S, vars(`y_vars') constraints(`con_nums_int') ///
             bscovariance(exch 0.5) longparm suppress(uv mm) ///
-            level(`level')
+            `_meth_opt_int'
     }
     else {
         // All combos freed = unconstrained sNMA
         qui mvmeta _y _S, vars(`y_vars') ///
             bscovariance(exch 0.5) longparm suppress(uv mm) ///
-            level(`level')
+            `_meth_opt_int'
     }
     if `con_n_int' > 0 constraint drop `con_nums_int'
 
@@ -130,6 +219,11 @@ program define cnma_interact, eclass
     tempname _Sig_int
     capture matrix `_Sig_int' = e(Sigma)
     capture local tau2_int = `_Sig_int'[1,1]
+
+    // ---- Compute I^2 for the interaction model ----
+    local I2_int = cond(!missing(`tau2_int') & !missing(`s2_typical') & ///
+        (`tau2_int' + `s2_typical') > 0, ///
+        `tau2_int' / (`tau2_int' + `s2_typical') * 100, .)
 
     // LR tests
     local LR_add      = .   // sNMA vs additive cNMA
@@ -175,7 +269,6 @@ program define cnma_interact, eclass
     di as txt "{hline 78}"
 
     // Per freed combo: delta = b_combo_free - sum(b_components)
-    // Get component estimates from interaction model (components still additive)
     di as txt "  Interaction effects (delta = freed combo - sum of components):"
     di as txt "  " %-22s "Combination" %10s "delta" %9s "SE" ///
               %9s "z" %10s "p-value" %20s "[`level'% CI]"
@@ -183,12 +276,14 @@ program define cnma_interact, eclass
 
     foreach combo of local free_combos {
         // Find combo col in b_int
+        // mvmeta column names use underscores; convert combo hyphens to match
+        local _combo_v = subinstr("`combo'", "-", "_", .)
         local combo_col = 0
         local col = 0
         foreach cn of local cnames_int {
             local ++col
             local tname = substr("`cn'", 4, strpos("`cn'", ":") - 4)
-            if "`tname'" == "`combo'" local combo_col `col'
+            if "`tname'" == "`_combo_v'" local combo_col `col'
         }
 
         // Find component cols
@@ -207,12 +302,14 @@ program define cnma_interact, eclass
         }
         local part_cols ""
         foreach part of local parts {
+            // Convert hyphens to underscores to match mvmeta column name format
+            local _part_v = subinstr("`part'", "-", "_", .)
             local pcol = 0
             local col = 0
             foreach cn of local cnames_int {
                 local ++col
                 local tname = substr("`cn'", 4, strpos("`cn'", ":") - 4)
-                if "`tname'" == "`part'" local pcol `col'
+                if "`tname'" == "`_part_v'" local pcol `col'
             }
             local part_cols `part_cols' `pcol'
         }
@@ -259,18 +356,21 @@ program define cnma_interact, eclass
 
     di as txt "  {hline 82}"
     di _n as txt "  Model comparison:"
-    di as txt "  " %-30s "Model" %12s "log-lik" %10s "tau^2"
-    di as txt "  {hline 54}"
-    di as txt "  " %-30s "sNMA (unconstrained)" ///
+    di as txt "  " %-28s "Model" %12s "log-lik" %8s "tau^2" %9s "I^2(%)"
+    di as txt "  {hline 59}"
+    di as txt "  " %-28s "sNMA (unconstrained)" ///
               as res %12.4f `ll_sNMA' ///
-              as res %10.4f cond(missing(`tau2_sNMA'), ., `tau2_sNMA')
-    di as txt "  " %-30s "cNMA (additive)" ///
+              as res %8.4f cond(missing(`tau2_sNMA'), ., `tau2_sNMA') ///
+              as res %9.1f cond(missing(`I2_sNMA'), ., `I2_sNMA')
+    di as txt "  " %-28s "cNMA (additive)" ///
               as res %12.4f `ll_cNMA' ///
-              as res %10.4f cond(missing(`tau2_cNMA'), ., `tau2_cNMA')
-    di as txt "  " %-30s "Interaction model" ///
+              as res %8.4f cond(missing(`tau2_cNMA'), ., `tau2_cNMA') ///
+              as res %9.1f cond(missing(`I2_cNMA'), ., `I2_cNMA')
+    di as txt "  " %-28s "Interaction model" ///
               as res %12.4f `ll_int' ///
-              as res %10.4f cond(missing(`tau2_int'), ., `tau2_int')
-    di as txt "  {hline 54}"
+              as res %8.4f cond(missing(`tau2_int'), ., `tau2_int') ///
+              as res %9.1f cond(missing(`I2_int'), ., `I2_int')
+    di as txt "  {hline 59}"
 
     if "`lrtest'" != "nolrtest" {
         local methlab = cond("`meth'"=="reml","REML (approx.)","ML")
@@ -310,8 +410,6 @@ program define cnma_interact, eclass
     di as txt "{hline 78}"
 
     /* -- Build delta b and V matrices for lincom support ------------------- */
-    // delta_i = b_combo_i - sum(b_components_i)
-    // cov(delta_i, delta_j) computed via delta method from V_int
     tempname b_delta V_delta
 
     // Delta coefficient vector (1 x n_free)
@@ -333,7 +431,6 @@ program define cnma_interact, eclass
     }
 
     // Off-diagonal: cov(delta_i, delta_j) using V_int
-    // = V[cA,cB] - sum_k V[cA,pkB] - sum_k V[pkA,cB] + sum_{k,l} V[pkA,plB]
     local ii = 0
     foreach combo_i of local free_combos {
         local ++ii
@@ -368,7 +465,6 @@ program define cnma_interact, eclass
     }
 
     // Set equation = "interact", variable = combo name
-    // Use coleq + colnames separately (avoids colon-syntax parser issues)
     local eq_list "interact"
     local idx = 1
     foreach combo of local free_combos {
@@ -385,23 +481,23 @@ program define cnma_interact, eclass
     // Drop saved cnma estimates — all needed info already in locals
     capture estimates drop `_cnma_ests'
 
-    // Post delta estimates fresh.
-    // Using ereturn post (not repost) avoids any conformability conflict
-    // with cnma's internal e() structure.
-    // After this:  lincom [interact]FES_TMShigh
-    //              lincom [interact]FES_TMShigh - [interact]NMES_TMShigh
     ereturn post `b_delta' `V_delta', obs(`e_N')
 
     // Restore key e() metadata
     ereturn local cmd            "cnma"
+    ereturn local subcmd         "interact"
     ereturn local combinations   "`all_combos'"
     ereturn local components     "`comps'"
     ereturn local nonref_list    "`nonref'"
     ereturn local reference      "`ref'"
     ereturn local method_test    "`meth'"
     ereturn local contrasts_file `"`cf'"'
+    // Forward precomputed metadata so cnma_smdfix_test can re-run after us
+    ereturn local y_vars         "`_y_vars'"
+    ereturn local bscov_opt      "`_bscov_opt'"
+    ereturn local obs_combos     "`_obs_combos'"
 
-    // Log-likelihoods for all three models
+    // Log-likelihoods and heterogeneity for all three models
     ereturn scalar ll_int    = `ll_int'
     ereturn scalar ll_sNMA   = `ll_sNMA'
     ereturn scalar ll_cNMA   = `ll_cNMA'

@@ -1,5 +1,5 @@
 {smcl}
-{* cnma_rank.sthlp  15nov2026  Ammarin Thakkinstian}{...}
+{* cnma_rank.sthlp  21nov2026  Ammarin Thakkinstian}{...}
 {hline}
 {title:Help for {cmd:cnma_rank}}
 {hline}
@@ -19,18 +19,25 @@
 {opt bet:ter(string)}
 {opt reps(#)}
 {opt seed(#)}
+{opt combo(complist)}
 {opt noSUCRA}
 {opt noGraph}
 {opt sav:egraph(filename)}
 {opt name(name, ...)}]
 
 
-{synoptset 24 tabbed}{...}
+{synoptset 26 tabbed}{...}
 {synopthdr:Options}
 {synoptline}
 {synopt:{opt bet:ter(string)}}Direction of benefit: {cmd:large} (default) or {cmd:small}{p_end}
 {synopt:{opt reps(#)}}Monte Carlo replications for SUCRA; default {cmd:reps(200)}{p_end}
 {synopt:{opt seed(#)}}Random-number seed for reproducible SUCRA simulation; any non-negative integer fixes the seed before simulation; negative values (default {cmd:-1}) leave the random state unchanged{p_end}
+{synopt:{opt combo(complist)}}Include one or more {it:unobserved} combinations in the ranking.
+  Specify the component names (space-separated) for each combination.
+  Separate multiple combinations with {cmd:|}, e.g.
+  {cmd:combo(antib anti-inf | alph fin-preg)}.
+  Each combination's effect is estimated as the sum of its component
+  effects (additive model){p_end}
 {synopt:{opt noSUCRA}}Suppress SUCRA computation (display P-score only){p_end}
 {synopt:{opt noGraph}}Suppress the SUCRA bar chart{p_end}
 {synopt:{opt sav:egraph(filename)}}Save bar chart to {it:filename}{cmd:.gph}{p_end}
@@ -42,37 +49,56 @@
 
 {pstd}
 {cmd:cnma_rank} is a post-estimation command for {helpb cnma}.
-It ranks every treatment (reference, individual components, and observed
-combinations) using two complementary measures:
+It ranks every treatment — reference, individual components, observed
+combinations, and (optionally) user-specified unobserved combinations —
+using two complementary measures:
 
 {phang2}{bf:P-score} — closed-form frequentist analogue of SUCRA.
-For each treatment {it:t}:{p_end}
+For each treatment {it:t}, the P-score is the mean probability that
+treatment {it:t} is superior to every other treatment in the ranking set:{p_end}
 
 {p 12 12 2}
-P-score(t) = {1 / (T-1)} x sum_{s != t} Phi( dir x (mu_t - mu_s) / SE(mu_t - mu_s) )
+P-score({it:t}) = {1 / (T-1)} x {c 15}_{it:s}{c 32}{c 33}{it:t} Phi( {it:dir} x ({mu_t} - {mu_s}) / SE({mu_t} - {mu_s}) )
+
+{p 12 12 2}
+where {it:T} is the total number of treatments (including reference),
+{it:dir} = +1 for {opt better(large)} and {it:dir} = -1 for {opt better(small)},
+Phi(.) is the standard normal CDF, and
+SE({mu_t} - {mu_s}) = sqrt( Var({mu_t}) + Var({mu_s}) - 2 Cov({mu_t},{mu_s}) ).{p_end}
+
+{p 12 12 2}
+The reference treatment has effect 0 and variance 0, so its P-score
+measures how often it beats each other treatment.
+P-score = 1 means treatment {it:t} is estimated as clearly best;
+P-score = 0 means clearly worst.{p_end}
 
 {phang2}{bf:SUCRA} (Surface Under the Cumulative Ranking curve) — estimated
 by Monte Carlo simulation with {opt reps(#)} draws from the multivariate
-normal distribution of treatment effects.{p_end}
+normal posterior of treatment effects.
+SUCRA = (T - mean rank) / (T - 1); it equals 1 for the best treatment
+and 0 for the worst.{p_end}
 
 {pstd}
-{it:dir} = +1 for {opt better(large)} and -1 for {opt better(small)}.
-Treatment effects are additive: the effect of a combination equals the sum
-of its component effects from {cmd:e(b)}.  The reference has effect 0
-and variance 0.
+Treatment effects are additive throughout: the effect of any combination
+equals the sum of its component effects from {cmd:e(b)}.
+Unobserved combinations specified with {opt combo()} are ranked on the
+same scale as observed treatments.
 
 
 {title:Output}
 
 {pstd}
-A table with one row per treatment (reference, components, combinations):
+A table with one row per treatment (reference, components, observed
+combinations, unobserved combinations):
 
-{phang2}* {bf:P-score} — closed-form probability of superiority{p_end}
-{phang2}* {bf:SUCRA}   — simulation-based cumulative ranking probability{p_end}
+{phang2}* {bf:P-score}   — closed-form mean probability of superiority (0 = worst, 1 = best){p_end}
+{phang2}* {bf:SUCRA}     — simulation-based surface under the cumulative ranking curve (0 = worst, 1 = best){p_end}
 {phang2}* {bf:Mean rank} — expected rank across replications (1 = best){p_end}
 
 {pstd}
-A SUCRA bar chart is drawn by default (suppress with {opt nograph}).
+Observed and unobserved combinations appear in separate labelled sections.
+A SUCRA bar chart is drawn by default (suppress with {opt nograph});
+unobserved combinations are marked with {cmd:*} in the chart.
 
 
 {title:Examples}
@@ -89,6 +115,17 @@ A SUCRA bar chart is drawn by default (suppress with {opt nograph}).
 
 {phang2}{stata cnma_rank, reps(500) seed(12345)}{p_end}
 
+{pstd}{ul:Include one unobserved combination in the ranking}
+
+{phang2}{stata cnma_rank, seed(1234) reps(500) combo(antib anti-inf)}{p_end}
+
+{pstd}This ranks the unobserved {it:antib + anti-inf} combination alongside
+the observed treatments, using its additive effect mu_antib + mu_anti-inf.{p_end}
+
+{pstd}{ul:Include two unobserved combinations (separated by |)}
+
+{phang2}{stata cnma_rank, seed(1234) reps(500) combo(antib anti-inf | alph fin-preg)}{p_end}
+
 {pstd}{ul:P-score only, no graph}
 
 {phang2}{stata cnma_rank, nosucra nograph}{p_end}
@@ -101,8 +138,17 @@ A SUCRA bar chart is drawn by default (suppress with {opt nograph}).
 {title:Technical notes}
 
 {pstd}
-{bf:SUCRA simulation.}  At each replication, treatment effects are drawn
-from MVN(mu, V).  SUCRA = (1/(T-1)) x sum_{k=1}^{T-1} Pr(rank <= k).
+{bf:P-score computation.}
+The variance of a contrast is computed from the full variance matrix:
+Var(mu_t - mu_s) = Var(mu_t) + Var(mu_s) - 2 Cov(mu_t, mu_s), where
+Var and Cov are taken from the augmented matrix {bf:V_full} that includes
+the reference (Var = 0) and any combination rows.
+
+{pstd}
+{bf:SUCRA simulation.}  At each replication, component effects are drawn
+from MVN(b, V) where b = e(b) and V = e(V).  Combination effects are then
+computed as Z*b_draw (Z = indicator matrix mapping components to
+combinations).  SUCRA = (T - mean rank) / (T - 1).
 
 {pstd}
 {bf:Default reps.}  reps(200) is adequate for exploratory work.

@@ -1,11 +1,17 @@
 *! cnma_rank  --  P-score and SUCRA ranking after cnma
 *! post-estimation command for cnma
-*! version 1.10  15nov2026  Ammarin Thakkinstian
+*! version 1.11  21nov2026  Ammarin Thakkinstian
+*!
+*! combo() option: space-separated component names forming ONE unobserved
+*!   combination whose effect = sum of component effects (additive model).
+*!   Multiple unobserved combos: use | as separator, e.g.
+*!     combo(antib anti-inf | alph fin-preg)
 
 program define cnma_rank, rclass
     syntax [, Reps(integer 200) BEtter(string) SAVEgraph(string) ///
-              name(string asis) noSUCRA noGraph SEed(integer -1)]
-    if !inlist("`e(cmd)'", "cnma", "cnma_dicho") error 301
+              name(string asis) noSUCRA noGraph SEed(integer -1) ///
+              COMBO(string asis)]
+    if "`e(cmd)'" != "cnma" error 301
 
     if "`better'" == "" local better "large"
     if !inlist("`better'", "large", "small") {
@@ -30,33 +36,78 @@ program define cnma_rank, rclass
     local cnames `"`e(components)'"'
     local nc = colsof(`bmat')
 
+    // ── Parse user-specified unobserved combos ─────────────────────────────
+    // combo() supports one or more combos separated by |
+    // e.g. combo(antib anti-inf) or combo(antib anti-inf | alph fin-preg)
+    local nuc = 0
+    if `"`combo'"' != "" {
+        local remaining `"`combo'"'
+        local done = 0
+        while !`done' {
+            local pipe_pos = strpos(`"`remaining'"', "|")
+            if `pipe_pos' > 0 {
+                local thiscombo = strtrim(substr(`"`remaining'"', 1, `pipe_pos' - 1))
+                local remaining = strtrim(substr(`"`remaining'"', `pipe_pos' + 1, .))
+            }
+            else {
+                local thiscombo = strtrim(`"`remaining'"')
+                local remaining ""
+                local done = 1
+            }
+            if strtrim(`"`thiscombo'"') != "" {
+                foreach tok of local thiscombo {
+                    local found = 0
+                    foreach comp of local cnames {
+                        if "`comp'" == "`tok'" local found = 1
+                    }
+                    if !`found' {
+                        di as err "combo(): component '`tok'' not found in e(components)"
+                        di as err "  Known components: `cnames'"
+                        exit 198
+                    }
+                }
+                local ++nuc
+                local ucname`nuc'  = subinstr(strtrim(`"`thiscombo'"'), " ", "_", .)
+                local uclabel`nuc' = subinstr(strtrim(`"`thiscombo'"'), " ", " + ", .)
+            }
+        }
+    }
+
+    // ── Build combined combo list (observed + unobserved) ─────────────────
+    local all_combos "`combos'"
+    forvalues i = 1/`nuc' {
+        local all_combos "`all_combos' `ucname`i''"
+    }
+    local all_combos = strtrim("`all_combos'")
+    local ncombo_obs : word count `combos'
+    local ncombo_all : word count `all_combos'
+
     local all_treats "`ref'"
     foreach comp of local cnames {
         local all_treats "`all_treats' `comp'"
     }
-    foreach combo of local combos {
+    foreach combo of local all_combos {
         local all_treats "`all_treats' `combo'"
     }
-    local ncombo : word count `combos'
-    local n_all2 = 1 + `nc' + `ncombo'
+    local n_all2 = 1 + `nc' + `ncombo_all'
 
     // Build combo indicator matrix in Mata
     tempname combo_Z
-    if `ncombo' > 0 {
+    if `ncombo_all' > 0 {
         local combo_str ""
-        foreach combo of local combos {
+        foreach combo of local all_combos {
             local combo_str "`combo_str'|`combo'"
         }
         local comp_str ""
         foreach cn of local cnames {
             local comp_str "`comp_str'|`cn'"
         }
-        mata: _cnma_buildZ("`combo_str'", "`comp_str'", `ncombo', `nc', "`combo_Z'")
+        mata: _cnma_buildZ("`combo_str'", "`comp_str'", `ncombo_all', `nc', "`combo_Z'")
     }
 
     // Compute P-scores and SUCRA
     tempname rank_mat
-    if `ncombo' > 0 {
+    if `ncombo_all' > 0 {
         mata: _cnma_rank2("`bmat'", "`Vmat'", "`combo_Z'", `reps', "`better'", "`rank_mat'")
     }
     else {
@@ -66,6 +117,9 @@ program define cnma_rank, rclass
     // Display results
     di _n as txt "{hline 78}"
     di as txt " Treatment Rankings  (Component Network Meta-Analysis)"
+    if `nuc' > 0 {
+        di as txt " [includes `nuc' user-specified unobserved combination(s)]"
+    }
     di as txt "{hline 78}"
     di as txt "  Reference  : " as res "`ref'"
     di as txt "  Direction  : better = " as res "`better'" as txt " values"
@@ -89,15 +143,27 @@ program define cnma_rank, rclass
                   as res %10.2f `rank_mat'[`i'+1, 3]
     }
 
-    if `ncombo' > 0 {
+    if `ncombo_obs' > 0 {
         di as txt "  {hline 55}"
-        di as txt "  Combinations (additive):"
+        di as txt "  Combinations (additive, observed):"
         local ki = 0
         foreach combo of local combos {
             local ++ki
             local clabel = subinstr("`combo'", "_", " + ", .)
             local r = `nc' + 1 + `ki'
             di as txt "  " %-22s "`clabel'" ///
+                      as res %10.4f `rank_mat'[`r', 1] ///
+                      as res %10.4f `rank_mat'[`r', 2] ///
+                      as res %10.2f `rank_mat'[`r', 3]
+        }
+    }
+
+    if `nuc' > 0 {
+        di as txt "  {hline 55}"
+        di as txt "  Combinations (additive, unobserved):"
+        forvalues i = 1/`nuc' {
+            local r = `nc' + 1 + `ncombo_obs' + `i'
+            di as txt "  " %-22s "`uclabel`i''" ///
                       as res %10.4f `rank_mat'[`r', 1] ///
                       as res %10.4f `rank_mat'[`r', 2] ///
                       as res %10.2f `rank_mat'[`r', 3]
@@ -125,7 +191,7 @@ program define cnma_rank, rclass
             qui replace trt     = "`comp'"              in `=`i'+1'
             qui replace sucra_v = `rank_mat'[`i'+1, 2]  in `=`i'+1'
         }
-        if `ncombo' > 0 {
+        if `ncombo_obs' > 0 {
             local ki = 0
             foreach combo of local combos {
                 local ++ki
@@ -136,10 +202,22 @@ program define cnma_rank, rclass
             }
         }
 
+        if `nuc' > 0 {
+            forvalues i = 1/`nuc' {
+                local r = `nc' + 1 + `ncombo_obs' + `i'
+                local clabel2 = subinstr("`ucname`i''", "_", "+", .)
+                qui replace trt     = "`clabel2'*"        in `r'
+                qui replace sucra_v = `rank_mat'[`r', 2]  in `r'
+            }
+        }
+
         gsort -sucra_v
 
         local grname ""
         if `"`name'"' != "" local grname `"name(`name')"'
+
+        local note_str ""
+        if `nuc' > 0 local note_str `"note("* Unobserved combination (additive model)", size(vsmall))"'
 
         graph hbar sucra_v, ///
             over(trt, sort(sucra_v) descending label(angle(0))) ///
@@ -147,7 +225,7 @@ program define cnma_rank, rclass
             title("SUCRA Rankings", size(medium)) ///
             bar(1, fcolor(navy%70) lcolor(navy)) ///
             yline(0.5, lcolor(gs8) lpattern(dash)) ///
-            scheme(s1color) `grname'
+            scheme(s1color) `grname' `note_str'
 
         if `"`savegraph'"' != "" graph save `"`savegraph'"', replace
 
