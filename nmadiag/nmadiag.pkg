@@ -1,0 +1,22 @@
+v 3
+d nmadiag: Stata module for network meta-analysis of diagnostic test accuracy
+d
+d  nmadiag fits a network meta-analysis of diagnostic test accuracy
+d  from 2x2 tables (TP FP FN TN) of several index tests against one
+d  reference standard. It builds pseudo-individual patient data and
+d  fits mixed-effects logistic models with melogit, reporting each
+d  test's diagnostic odds ratio (DOR), relative DORs, summary
+d  sensitivity and specificity, likelihood ratios, HSROC curves and
+d  HSROC AUC. Postestimation commands draw forest plots, SROC and
+d  HSROC plots, Fagan nomograms, network maps, SUCRA rankings and an
+d  inconsistency test.
+d
+d  Requires Stata 16 or later. The network map and inconsistency
+d  test also need the network and mvmeta packages from SSC.
+d
+d  Version 0.9.26  24dec2026
+d  Author: Ammarin Thakkinstian, Mahidol University, Thailand
+d
+f nmadiag.ado
+f nmadiag.sthlp
+e

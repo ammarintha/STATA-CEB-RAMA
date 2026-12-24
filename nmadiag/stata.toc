@@ -1,0 +1,5 @@
+v 3
+d Stata packages by Ammarin Thakkinstian <ammarin.tha@mahidol.ac.th>
+d Department of Clinical Epidemiology and Biostatistics (CEB),
+d Faculty of Medicine Ramathibodi Hospital, Mahidol University
+p nmadiag Network meta-analysis of diagnostic test accuracy from 2x2 tables
