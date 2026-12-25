@@ -14,9 +14,13 @@ d
 d  Requires Stata 16 or later. The network map and inconsistency
 d  test also need the network and mvmeta packages from SSC.
 d
-d  Version 0.9.26  24dec2026
+d  Example data (simulated): nmadiag_example.dta. Get it with
+d  net get nmadiag, from("https://raw.githubusercontent.com/ammarintha/STATA-CEB-RAMA/main/nmadiag/")
+d
+d  Version 0.9.29  25dec2026
 d  Author: Ammarin Thakkinstian, Mahidol University, Thailand
 d
 f nmadiag.ado
 f nmadiag.sthlp
+f nmadiag_example.dta
 e

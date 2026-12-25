@@ -2,7 +2,7 @@
 
 nmadiag is a Stata package for network meta-analysis (NMA) of diagnostic test accuracy. From the 2x2 tables (TP, FP, FN, TN) of several index tests against one reference standard, it builds pseudo-individual patient data and fits mixed-effects logistic models with `melogit`. It reports each test's diagnostic odds ratio (DOR), relative DORs between tests, summary sensitivity and specificity, likelihood ratios, HSROC curves and the area under each HSROC curve, all in one command.
 
-Version 0.9.26 (24 December 2026).
+Version 0.9.29 (25 December 2026).
 
 ## Features
 
@@ -19,10 +19,10 @@ Version 0.9.26 (24 December 2026).
 
   A run with one test (e.g. `if test==3`) always uses 1 = negative and 2 = positive.
 
-  *Reading the `melogit` output* (default and `model(random-intercept)`): category 1 (first test, negative) is the base, so `_cons` is the log odds of the target condition in that category, and each `i.test_result` coefficient is the log odds in that category minus that in category 1. A test's log DOR is its positive coefficient minus its negative one: for test 1 it is the `2.test_result` coefficient itself; for test 2 it is `4.test_result` − `3.test_result`; and so on. Exponentiate to get the DOR that nmadiag reports.
+  *Reading the `melogit` output* of `model(random-intercept random-slope)` and `model(random-intercept)`: category 1 (first test, negative) is the base, so `_cons` is the log odds of the target condition in that category, and each `i.test_result` coefficient is the log odds in that category minus that in category 1. A test's log DOR is its positive coefficient minus its negative one: for test 1 it is the `2.test_result` coefficient itself; for test 2 it is `4.test_result` − `3.test_result`; and so on. Exponentiate to get the DOR that nmadiag reports.
 
-  `model(study)` and `model(dor)` read differently: they use two indicators per test and no constant. The first (`_dt_tj`) is the log odds of the target condition among test j negatives; the second (`_dt_rj`) is test j's log DOR directly.
-- **Random-effects model with a likelihood-ratio test.** The default model has a random intercept (study) and a random slope (test result). It is compared with the random-intercept model by an LR test with a boundary-corrected p-value. Every model includes at least the random study intercept.
+  The default `model(dor)` and `model(study)` read differently: they use two indicators per test and no constant. The first (`_dt_tj`) is the log odds of the target condition among test j negatives; the second (`_dt_rj`) is test j's log DOR directly.
+- **Random-effects model with a likelihood-ratio test.** The default model, `model(dor)`, has a random intercept for study and a random DOR for each test within each study (a random slope on a positive index test result at the study-by-test level), so studies that report more than one test are modelled properly. It is compared with the random-intercept model by an LR test with a boundary-corrected p-value. Every model includes at least the random study intercept. The default can take several minutes; `meoptions(intmethod(laplace))` gives a much faster fit.
 - **Pooled and relative DORs** for every test and every pair of tests.
 - **Bivariate and HSROC summaries:** sensitivity, specificity, false-positive and false-negative rates, LR+ and LR−, HSROC curves and HSROC AUC (Harbord et al. 2007).
 - **Single-test meta-analysis** as well as networks, e.g. `if test==1`.
@@ -80,14 +80,14 @@ nmadiag TP FP FN TN [if] [in], study(varname) index_test(varname) [options]
 |---|---|
 | `study(varname)` | Study identifier, numeric or string (required) |
 | `index_test(varname)` | Index test, positive integer codes (required) |
-| `model(name)` | Random-effects model. Default: random intercept + random slope. Also `random-intercept`, `study` and `dor` |
+| `model(name)` | Random-effects model. Default `dor`: random intercept + random DOR per study and test. Also `random-intercept random-slope` (or `ris`; the default up to 0.9.27), `random-intercept` (or `ri`) and `study` |
 | `nolrtest` | Skip the default LR test against the random-intercept model |
 | `summary(list)` | Any of `sens spec fp fn lrp lrn hsroc`, or `all` (default) |
 | `nohsroc` | Leave HSROC out of the default `summary(all)` |
 | `auc(hsroc\|sroc)` | Area summary in the table: HSROC AUC (default) or the summary ROC value at sensitivity = specificity |
 | `level(#)` | Confidence level; default 95 |
 | `log` | Show the `melogit` iteration log (hidden by default) |
-| `meoptions(string)` | Extra options passed to `melogit`, e.g. `intpoints(3)` |
+| `meoptions(string)` | Extra options passed to every `melogit` fit, e.g. `intmethod(laplace)` for a faster fit |
 | `networkmap forest rank inconsistency` | Run these extras at the end of the main analysis |
 | `reps(#)` `seed(#)` | Replications (default 5000) and seed for `rank` |
 | `saveipd(filename)` `savedor(filename)` `replace` | Save the pseudo-IPD or the study-level log DOR |
@@ -109,33 +109,65 @@ Run these after `nmadiag`. They use the stored results, so the model is not refi
 | `nmadiag incons` | Design-by-treatment inconsistency test (needs the network package) |
 | `nmadiag model` | Shows which `melogit` model ran (also press F9 after a run) |
 
-## Example
+## Example data
+
+`nmadiag_example.dta` holds **simulated** data, made up for trying the command; they are not real studies. The design copies a depression screening review: 46 studies, 5 index tests labelled Test A to Test E, and 57 2x2 tables (26, 10, 4, 13 and 4 per test). 35 studies report one test and 11 report two. One table has a zero cell. Variables: `study`, `test`, `TP`, `FP`, `FN`, `TN`.
+
+The counts were generated from a bivariate random-effects model with these true values (seed 20261224):
+
+| Test | Sensitivity | Specificity | DOR |
+|---|---|---|---|
+| Test A | 0.85 | 0.86 | 34.8 |
+| Test B | 0.78 | 0.84 | 18.6 |
+| Test C | 0.82 | 0.80 | 18.2 |
+| Test D | 0.75 | 0.78 | 10.6 |
+| Test E | 0.88 | 0.83 | 35.8 |
+
+`simulate_nmadiag_example.py` (Python, numpy and pandas) recreates the file exactly and documents the model. It is in the same GitHub folder; `net install` and `net get` do not download it.
+
+Get the data into your current folder with `net get`, or open it straight from GitHub:
 
 ```stata
-use "mydata.dta", clear
-label define tool 1 "PHQ-9" 2 "PHQ-2" 3 "HADS-D" 4 "CES-D" 5 "BDI-II"
-label values test tool
+net get nmadiag, from("https://raw.githubusercontent.com/ammarintha/STATA-CEB-RAMA/main/nmadiag/")
+use nmadiag_example, clear
 
-* Main analysis
-nmadiag TP FP FN TN, study(study_id) index_test(test)
+* or
+use "https://raw.githubusercontent.com/ammarintha/STATA-CEB-RAMA/main/nmadiag/nmadiag_example.dta", clear
+```
 
-* Postestimation
+## Worked example
+
+```stata
+use "https://raw.githubusercontent.com/ammarintha/STATA-CEB-RAMA/main/nmadiag/nmadiag_example.dta", clear
+describe
+tab test
+
+* Main analysis: DORs, relative DORs, sens/spec, LR+/LR-, HSROC AUC
+nmadiag TP FP FN TN, study(study) index_test(test)
+
+* Postestimation (no refitting)
 nmadiag networkmap
 nmadiag forest
+nmadiag sroc
+nmadiag srocplot
+nmadiag hsroc
 nmadiag hsrocplot
 nmadiag fagan, index_test(1) prev(0.2)
 nmadiag rank, seed(2026)
 nmadiag incons
+nmadiag model
 
-* One test on its own
-nmadiag TP FP FN TN if test==1, study(study_id) index_test(test)
+* One test on its own (Test A)
+nmadiag TP FP FN TN if test==1, study(study) index_test(test)
 ```
+
+`networkmap` and `incons` need the network and mvmeta packages (see Requirements).
 
 ## How to cite
 
 Please cite as:
 
-> Thakkinstian A. **nmadiag**: Stata module for network meta-analysis of diagnostic test accuracy. Version 0.9.26. 2026. Available from: https://github.com/ammarintha/STATA-CEB-RAMA/tree/main/nmadiag
+> Thakkinstian A. **nmadiag**: Stata module for network meta-analysis of diagnostic test accuracy. Version 0.9.29. 2026. Available from: https://github.com/ammarintha/STATA-CEB-RAMA/tree/main/nmadiag
 
 ## References
 

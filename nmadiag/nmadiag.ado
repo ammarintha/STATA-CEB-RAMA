@@ -1,4 +1,4 @@
-*! nmadiag 0.9.26  22dec2026
+*! nmadiag 0.9.29  25dec2026
 *! Author: Ammarin Thakkinstian
 *! Network meta-analysis of diagnostic test accuracy from study-level 2x2 tables
 *! Packages the pseudo-IPD (expand) + melogit workflow of the Diagnostic NMA do-files
@@ -80,11 +80,13 @@ program define nmadiag, rclass
     * ---------------------------------------------------------------
     * model(): accept the long names with or without comma/hyphens
     local m = lower(subinstr(subinstr(subinstr(`"`model'"', ",", "", .), "-", "", .), " ", "", .))
-    if inlist("`m'", "", "randominterceptrandomslope", "ris", "original") local model "ris"
+    local isdefault = ("`m'" == "")
+    if inlist("`m'", "", "dor")                                          local model "dor"
+    else if inlist("`m'", "randominterceptrandomslope", "ris", "original") local model "ris"
     else if inlist("`m'", "randomintercept", "ri")                       local model "ri"
-    else if inlist("`m'", "study", "dor")                                 local model "`m'"
+    else if inlist("`m'", "study")                                       local model "study"
     else {
-        di as err "model() must be {bf:random-intercept random-slope} (default), {bf:random-intercept}, {bf:study} or {bf:dor}"
+        di as err "model() must be {bf:dor} (default), {bf:random-intercept random-slope}, {bf:random-intercept} or {bf:study}"
         exit 198
     }
     * summary(): any of sens spec lrp lrn hsroc, or all (default = all)
@@ -299,12 +301,12 @@ program define nmadiag, rclass
     * ---------------------------------------------------------------
     * Mixed-effects logistic model
     *   ris     : melogit Depression i.test_result || study: test_result
-    *             (default, as in the original do-file; test_result is the
+    *             (the original do-file's model; test_result is the
     *              group(test Result) code, entered as a numeric slope)
     *   ri      : melogit Depression i.test_result || study:
     *   study   : random study intercept + random slope on Result (0/1)
     *   dor     : random study intercept + random slope on Result per
-    *             study and test
+    *             study and test (default since 0.9.28)
     * For study/dor the fixed part is cell-means coded (two indicators per
     * test, no constant), a reparameterisation of i.test_result.
     * ld`j' holds the expression for the log DOR of test j.
@@ -323,7 +325,8 @@ program define nmadiag, rclass
         local fixcmd "i.test_result"
         if "`model'" == "ris" {
             local recmd  "|| study: test_result"
-            local mdesc  "random intercept (study) + random slope (test result) [default]"
+            local mdesc  "random intercept (study) + random slope (test result)"
+            local lrlab  "random-intercept+random-slope vs random-intercept"
         }
         else {
             local recmd  "|| study:"
@@ -342,11 +345,13 @@ program define nmadiag, rclass
         if "`model'" == "study" {
             local recmd "|| study: Result"
             local mdesc "random intercept (study) + random slope on positive index test (study)"
+            local lrlab "random-intercept+random-DOR (study) vs random-intercept"
         }
         else {
             quietly egen long _dt_stt = group(study test)
             local recmd "|| study: || _dt_stt: Result, noconstant"
-            local mdesc "random intercept (study) + random slope on positive index test (study x test)"
+            local mdesc "random intercept (study) + random DOR (study x test)"
+            local lrlab "random-intercept+random-DOR (study x test) vs random-intercept"
         }
     }
     * global melogit options go after the last random-effects equation
@@ -357,6 +362,10 @@ program define nmadiag, rclass
     if "`log'" != "" & "`nolog'" != "" {
         di as err "options log and nolog may not be combined"
         exit 198
+    }
+    if "`model'" == "dor" & `"`meoptions'"' == "" {
+        di _n as txt "(model(dor) has two random-effect levels and can take several minutes;" ///
+           _n "  for a faster fit add {cmd:meoptions(intmethod(laplace))}, see {help nmadiag##speed:help nmadiag})"
     }
     if "`log'" == "" {
         di _n as txt "Fitting the model ..."
@@ -370,6 +379,8 @@ program define nmadiag, rclass
     * remember the model for nmadiag model (F9)
     global NMADIAG_m_cmdline `"`cmdline'"'
     global NMADIAG_m_desc    "`mdesc'"
+    global NMADIAG_m_lrlab   "`lrlab'"
+    global NMADIAG_m_def     = `isdefault'
     global NMADIAG_m_name    "`model'"
     global NMADIAG_m_mecmd   "melogit Depression `fixcmd' `recmd'"
     global NMADIAG_m_study   "`study'"
@@ -853,7 +864,7 @@ program define nmadiag_model
         di as err "nmadiag has not been run in this session (no model to show)."
         exit 301
     }
-    local isdef = cond("$NMADIAG_m_name" == "ris", "yes", "no")
+    local isdef = cond("$NMADIAG_m_def" == "1", "yes", "no")
     di _n as txt "{hline 72}"
     if "`inrun'" != "" di as txt "nmadiag: model summary (press F9 after the run to see it again)"
     else di as txt "nmadiag: model of the last run ($NMADIAG_m_time)"
@@ -868,11 +879,11 @@ program define nmadiag_model
     di as txt "Converged    : " as res cond($NMADIAG_m_conv == 1, "yes", "no") ///
        as txt "    log likelihood = " as res %12.4f $NMADIAG_m_ll
     if `"$NMADIAG_m_lr"' != "" {
-        di as txt "LR test      : " as res "random-intercept+random-slope vs random-intercept"
+        di as txt "LR test      : " as res "$NMADIAG_m_lrlab"
         di as txt "               " as res "$NMADIAG_m_lr"
         if `"$NMADIAG_m_lrb"' != "" {
             di as txt "               boundary-corrected (50:50 chi2(0), chi2(1)): Prob > chi2 = " as res "$NMADIAG_m_lrb"
-            di as txt "               (the slope variance is tested on its boundary, 0)"
+            di as txt "               (the extra variance is tested on its boundary, 0)"
         }
     }
     if `"$NMADIAG_m_biv"' != "" {

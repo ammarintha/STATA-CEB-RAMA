@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 0.9.26  22dec2026}{...}
+{* *! version 0.9.29  25dec2026}{...}
 {viewerjumpto "Syntax" "nmadiag##syntax"}{...}
 {viewerjumpto "Description" "nmadiag##description"}{...}
 {viewerjumpto "Options" "nmadiag##options"}{...}
@@ -38,7 +38,7 @@ Author: Ammarin Thakkinstian ({help nmadiag##author:details}).
 {synopt:{opt index_test(varname)}}index test, positive integer codes; value labels are used in output{p_end}
 
 {syntab:Model}
-{synopt:{opt mod:el(name)}}random-effects model; default: random intercept + random slope (see below){p_end}
+{synopt:{opt mod:el(name)}}random-effects model; default {cmd:model(dor)}: random intercept + random DOR per study and test (see below){p_end}
 {synopt:{opt nolr:test}}skip the default LR test vs {cmd:model(random-intercept)}{p_end}
 
 {syntab:Summary accuracy (bivariate model)}
@@ -48,7 +48,7 @@ Author: Ammarin Thakkinstian ({help nmadiag##author:details}).
 {synopt:{opt l:evel(#)}}confidence level; default {cmd:level(95)}{p_end}
 {synopt:{opt log}}show the {cmd:melogit} iteration log (hidden by default){p_end}
 {synopt:{opt nolog}}hide the iteration log; this is already the default, accepted for old code{p_end}
-{synopt:{opt meopt:ions(string)}}extra options passed to {cmd:melogit}, e.g. {cmd:intpoints(3)}{p_end}
+{synopt:{opt meopt:ions(string)}}extra options passed to every {cmd:melogit} fit, e.g. {cmd:intmethod(laplace)} for speed{p_end}
 
 {syntab:Extras (also postestimation commands; see {help nmadiag##postcmds:below})}
 {synopt:{opt net:workmap}}network map with {cmd:network map}{p_end}
@@ -96,7 +96,7 @@ A run with one test (e.g. {cmd:if test==3}) always uses 1 = negative and 2 = pos
 {p_end}
 
 {p 4 6 2}
-Reading the {cmd:melogit} output (default and {cmd:model(random-intercept)}): category 1 (first
+Reading the {cmd:melogit} output of {cmd:model(random-intercept random-slope)} and {cmd:model(random-intercept)}: category 1 (first
 test, negative) is the base, so {cmd:_cons} is the log odds of the target condition in that
 category, and each {cmd:i.test_result} coefficient is the log odds in that category minus that
 in category 1. A test's log DOR is its positive coefficient minus its negative one: for test 1
@@ -105,7 +105,7 @@ it is the {cmd:2.test_result} coefficient itself; for test 2 it is {cmd:4.test_r
 {p_end}
 
 {p 4 6 2}
-{cmd:model(study)} and {cmd:model(dor)} read differently: they use two indicators per test and no
+The default {cmd:model(dor)} and {cmd:model(study)} read differently: they use two indicators per test and no
 constant. The first ({cmd:_dt_t}{it:j}) is the log odds of the target condition among test j
 negatives; the second ({cmd:_dt_r}{it:j}) is test j's log DOR directly.
 {p_end}
@@ -120,7 +120,8 @@ studies that each report one or more index tests, each as a full 2x2 table again
 reference standard. Starting from the 2x2 data in memory it:
 
 {phang2}1. turns each 2x2 table into one record per participant (pseudo-IPD);{p_end}
-{phang2}2. fits a mixed-effects logistic model with a random study effect and reports the
+{phang2}2. fits a mixed-effects logistic model with a random study effect and a random DOR for
+each test in each study (default {help nmadiag##dormodel:model(dor)}) and reports the
 diagnostic odds ratio (DOR) of each test, with an LR test of the random-effects structure;{p_end}
 {phang2}3. compares every pair of tests by the relative DOR (DOR of test i / DOR of test j);{p_end}
 {phang2}4. fits a bivariate model on the same pseudo-IPD and reports each test's summary
@@ -152,37 +153,83 @@ If the variable has value labels (e.g. 1 "PHQ-9"), they are used in all output.
 {pstd}
 Every model includes a random study effect (random intercept), which is the minimum for a
 meta-analysis. If you type no {opt model()}, you get the default model. The output header
-always names the model that was fitted, e.g. "Model: random intercept (study) + random slope
-(test result) [default]".
+always names the model that was fitted, e.g. "Model: random intercept (study) + random DOR
+(study x test)", followed by "Default model: yes" or "no".
 
+{marker dormodel}{...}
 {phang}
-{bf:Default: random intercept + random slope.} Each study has its own baseline (random intercept)
-and its own slope on the test-by-result cells (random slope). Type nothing extra:{p_end}
+{bf:Default: model(dor), random intercept + random DOR per study and test.} Type nothing extra:{p_end}
 {p 12 12 2}{cmd:. nmadiag TP FP FN TN, study(ID_new) index_test(test)}{p_end}
 {pmore}
-(equivalently {cmd:model(random-intercept random-slope)}, {cmd:model(random-intercept, random-slope)} or {cmd:model(ris)}).
+(the same as {cmd:model(dor)}). In plain words, the model says three things:{p_end}
+{p 12 15 2}1. Each test has its own pooled (average) DOR. These are the DORs that {cmd:nmadiag}
+reports and compares.{p_end}
+{p 12 15 2}2. Each study has its own baseline: the odds of the target condition among people
+who test negative differ between studies, because populations, settings and reference
+standards differ (the {it:random intercept}, at the study level).{p_end}
+{p 12 15 2}3. Each test in each study has its own true DOR, scattered around that test's pooled
+DOR (the {it:random DOR}, at the study-by-test level). A study that reports two tests
+gives each of them its own deviation; the two tests share only the study's baseline.{p_end}
+{pmore}
+This is the usual random-effects idea of a meta-analysis of the DOR, fitted to the 2x2 counts
+directly (pseudo-IPD) instead of to log DORs with their SEs, so no continuity correction is needed.
+Internally:{p_end}
+{p 12 12 2}{cmd:melogit Depression} {it:cells}{cmd:, noconstant || study: || study#test: Result, noconstant}{p_end}
+{pmore}
+where {it:cells} are two indicators per test (see {help nmadiag##methods:Methods}).
+In the {cmd:melogit} output, {cmd:var(_cons)} under {cmd:study} is the between-study variance of the
+baseline log odds, and {cmd:var(Result)} under {cmd:study>_dt_stt} ({it:_dt_stt} numbers the
+study-by-test groups) is the between-study variance of the log DOR, which plays the role of
+tau-squared in a standard random-effects meta-analysis of log DORs. The same variance is used for
+every test.{p_end}
+{pmore}
+Why it is the default: it lets each test's DOR vary between studies, so the confidence intervals
+of the pooled and relative DORs reflect that heterogeneity; it treats studies with two or more
+tests properly; and its results do not depend on how the tests are numbered. The LR test (below)
+shows whether the random DOR is needed beyond the random intercept.
+With one test the study-by-test level is the study level, so {cmd:model(study)} is used.
+The fit can take minutes; see {help nmadiag##speed:Run time}.
 
 {phang}
-{bf:Random intercept only.} Each study has its own baseline; no random slope:{p_end}
+{bf:Random intercept + random slope on test_result.} The model of the original do-file and the
+default up to version 0.9.27. Each study has its own baseline and its own slope on the
+test-by-result code {it:test_result}, entered as a number:{p_end}
+{p 12 12 2}{cmd:. nmadiag TP FP FN TN, study(ID_new) index_test(test) model(random-intercept random-slope)}{p_end}
+{pmore}
+(or {cmd:model(ris)}). Because the slope is on the numeric code, its fit depends on how the tests
+are numbered.
+
+{phang}
+{bf:Random intercept only.} Each study has its own baseline; every study shares each test's DOR:{p_end}
 {p 12 12 2}{cmd:. nmadiag TP FP FN TN, study(ID_new) index_test(test) model(random-intercept)}{p_end}
 {pmore}
 (or {cmd:model(ri)}). No LR test is reported, as there is no smaller model to compare with.
 
 {phang}
 {bf:Random DOR per study.} Random intercept plus a random effect on a positive index test result
-per study, i.e. each study has its own DOR, shared by its tests:{p_end}
+per study, i.e. each study has its own DOR shift, shared by its tests:{p_end}
 {p 12 12 2}{cmd:. nmadiag TP FP FN TN, study(ID_new) index_test(test) model(study)}{p_end}
 
 {phang}
-{bf:Random DOR per study and test.} As above, but each test within a study has its own DOR:{p_end}
-{p 12 12 2}{cmd:. nmadiag TP FP FN TN, study(ID_new) index_test(test) model(dor)}{p_end}
+{opt nolrtest}. For every model except {cmd:model(random-intercept)}, {cmd:nmadiag} also fits the
+random-intercept model on the same data and reports a likelihood-ratio test, e.g.
+"LR test: random-intercept+random-DOR (study x test) vs random-intercept" for the default.
+The extra variance is tested at its boundary (0), so besides the usual chi2 p-value a
+boundary-corrected p-value (50:50 mixture of chi2(0) and chi2(1), i.e. half the usual p) is shown.
+The random-intercept fit is quick. {opt nolrtest} skips this test.
 
+{marker speed}{...}
 {phang}
-{opt nolrtest}. For every model with a random slope, {cmd:nmadiag} also fits the random-intercept
-model on the same data and reports the likelihood-ratio test
-"LR test: random-intercept+random-slope vs random-intercept". The slope variance is tested at
-its boundary (0), so besides the usual chi2 p-value a boundary-corrected p-value (50:50 mixture
-of chi2(0) and chi2(1), i.e. half the usual p) is shown. {opt nolrtest} skips this test.
+{bf:Run time.} The default {cmd:model(dor)} has two random-effect levels (study, and test within
+study), and {cmd:melogit}'s default adaptive quadrature can then take several minutes. For a faster
+fit use the Laplace approximation, which is usually accurate here because each study-by-test group
+has many pseudo-IPD records (if in doubt, compare it once with the default fit):{p_end}
+{p 12 12 2}{cmd:. nmadiag TP FP FN TN, study(ID_new) index_test(test) meoptions(intmethod(laplace))}{p_end}
+{pmore}
+{cmd:meoptions()} is passed to every {cmd:melogit} fit of the run (the DOR model, the random-intercept
+model for the LR test and the bivariate model). {opt nolrtest} also saves one fit. {cmd:nmadiag}
+does not switch to Laplace by itself for the DOR model; when no {cmd:meoptions()} is given with
+{cmd:model(dor)}, it prints a one-line reminder before fitting.
 
 {phang}
 {opt level(#)} sets the confidence level; default {cmd:level(95)}.
@@ -259,13 +306,13 @@ reference-standard positive, {it:Result} = 1 for a positive index test, and
 
 {pstd}
 {bf:DOR models.} What {cmd:nmadiag} runs internally:{p_end}
-{p 8 12 2}default: {cmd:melogit Depression i.test_result || study: test_result}{p_end}
-{p 8 12 2}{cmd:model(random-intercept)}: {cmd:melogit Depression i.test_result || study:}{p_end}
+{p 8 12 2}default, {cmd:model(dor)}: {cmd:melogit Depression} {it:cells}{cmd:, noconstant || study: || study#test: Result, noconstant}{p_end}
 {p 8 12 2}{cmd:model(study)}: {cmd:melogit Depression} {it:cells}{cmd:, noconstant || study: Result}{p_end}
-{p 8 12 2}{cmd:model(dor)}: {cmd:melogit Depression} {it:cells}{cmd:, noconstant || study: || study#test: Result, noconstant}{p_end}
+{p 8 12 2}{cmd:model(random-intercept random-slope)}: {cmd:melogit Depression i.test_result || study: test_result}{p_end}
+{p 8 12 2}{cmd:model(random-intercept)}: {cmd:melogit Depression i.test_result || study:}{p_end}
 {pmore}
-In the first two, the log DOR of test j is {cmd:_b[2j.test_result] - _b[(2j-1).test_result]}
-(for test 1, {cmd:_b[2.test_result]}). In the last two, {it:cells} are two indicators per test
+In the last two, the log DOR of test j is {cmd:_b[2j.test_result] - _b[(2j-1).test_result]}
+(for test 1, {cmd:_b[2.test_result]}). In the first two, {it:cells} are two indicators per test
 (test j; test j with a positive result) without a constant, a reparameterisation of
 {cmd:i.test_result} with the same fit; the second indicator's coefficient is the log DOR.
 Relative DORs are differences of log DORs ({cmd:lincom}). {cmd:melogit}'s "LR test vs. logistic
@@ -309,6 +356,12 @@ and beta) on the logit scale, so it stays within 0-1.
 {bf:Inconsistency.} Each study's log DOR and SE are computed analytically (0.5 added to every cell
 of a table with a zero cell), each test is set against a dummy reference node 0, and
 {cmd:network meta c} and {cmd:network meta i} are run.
+Studies that report two or more tests appear to {cmd:network} as multi-arm designs, so it prints
+"The data contain multi-arm trials - this analysis in pairs format is wrong". The warning means that
+the log DORs of two tests in the same study are treated as independent, although they come from the
+same participants; their correlation cannot be estimated from separate 2x2 tables. The test is
+therefore approximate: with a few multi-test studies it is usually somewhat conservative, and a
+clearly non-significant result is unlikely to change. Report it as approximate.
 
 {pstd}
 {bf:Ranking.} {opt reps()} draws from the joint normal distribution of the K log DORs; tests are
@@ -500,8 +553,8 @@ replaced at each {cmd:nmadiag} run.
 {pstd}
 {cmd:nmadiag model} describes the model of the last {cmd:nmadiag} run in plain words: the command
 typed, the model and whether it is the default, the study and test variables, the numbers of
-tables, studies, tests and records, convergence and log likelihood, the LR test (random
-intercept + random slope vs random intercept), whether the bivariate model converged, and the
+tables, studies, tests and records, convergence and log likelihood, the LR test (this model
+vs random intercept), whether the bivariate model converged, and the
 {cmd:melogit} command run internally. If {cmd:nmadiag} has not been run in this session, it says so.
 
 {pstd}
@@ -521,29 +574,37 @@ press it after the command has finished, not while it is running. To undo:
 {marker examples}{...}
 {title:Examples}
 
-{pstd}Data: one row per study and test, with cells TP FP FN TN{p_end}
-{phang2}{cmd:. use "Updated_NMA for assess inconsistency.dta", clear}{p_end}
-{phang2}{cmd:. label define tool 1 "PHQ-9" 2 "PHQ-2" 3 "HADS-D" 4 "CES-D" 5 "BDI-II"}{p_end}
-{phang2}{cmd:. label values test tool}{p_end}
+{pstd}
+{bf:Example data.} {cmd:nmadiag_example.dta} holds {bf:simulated} data (made up, not real studies):
+46 studies, 5 index tests labelled Test A to Test E, 57 2x2 tables (26, 10, 4, 13 and 4 per
+test); 35 studies report one test and 11 report two. One table has a zero cell. Variables: {cmd:study}, {cmd:test}, {cmd:TP}, {cmd:FP}, {cmd:FN}, {cmd:TN}.
+Get it with {cmd:net get} (into the current folder) or open it straight from GitHub:{p_end}
+{phang2}{cmd:. net get nmadiag, from("https://raw.githubusercontent.com/ammarintha/STATA-CEB-RAMA/main/nmadiag/")}{p_end}
+{phang2}{cmd:. use nmadiag_example, clear}{p_end}
+{pstd}or{p_end}
+{phang2}{cmd:. use "https://raw.githubusercontent.com/ammarintha/STATA-CEB-RAMA/main/nmadiag/nmadiag_example.dta", clear}{p_end}
 
-{pstd}Main analysis, semi-structured interview as reference{p_end}
-{phang2}{cmd:. nmadiag TP FP FN TN if reference_gr==2, study(ID_new) index_test(test)}{p_end}
+{pstd}Main analysis (default model){p_end}
+{phang2}{cmd:. nmadiag TP FP FN TN, study(study) index_test(test)}{p_end}
 
-{pstd}All extras{p_end}
-{phang2}{cmd:. nmadiag TP FP FN TN, study(ID_new) index_test(test) inconsistency networkmap forest rank seed(2026)}{p_end}
+{pstd}All extras in one run{p_end}
+{phang2}{cmd:. nmadiag TP FP FN TN, study(study) index_test(test) inconsistency networkmap forest rank seed(2026)}{p_end}
+
+{pstd}Faster fit of the default model (Laplace approximation){p_end}
+{phang2}{cmd:. nmadiag TP FP FN TN, study(study) index_test(test) meoptions(intmethod(laplace))}{p_end}
+
+{pstd}Random intercept + random slope on test_result (default up to 0.9.27){p_end}
+{phang2}{cmd:. nmadiag TP FP FN TN, study(study) index_test(test) model(random-intercept random-slope)}{p_end}
 
 {pstd}Random intercept only{p_end}
-{phang2}{cmd:. nmadiag TP FP FN TN if reference_gr==2, study(ID_new) index_test(test) model(random-intercept)}{p_end}
+{phang2}{cmd:. nmadiag TP FP FN TN, study(study) index_test(test) model(random-intercept)}{p_end}
 
-{pstd}Random DOR per study and test{p_end}
-{phang2}{cmd:. nmadiag TP FP FN TN if reference_gr==2, study(ID_new) index_test(test) model(dor)}{p_end}
-
-{pstd}Same-cutoff sensitivity analysis{p_end}
-{phang2}{cmd:. nmadiag TP FP FN TN if !(test==1 & cutoff!="10") & !(test==3 & cutoff!="8") & !(test==4 & cutoff!="16") & !(test==5 & cutoff!="14"), study(ID_new) index_test(test)}{p_end}
+{pstd}A subset with {it:if}, e.g. Tests A to C only{p_end}
+{phang2}{cmd:. nmadiag TP FP FN TN if test<=3, study(study) index_test(test)}{p_end}
 
 
 {pstd}Fit once, then run the extras as postestimation commands (no refitting){p_end}
-{phang2}{cmd:. nmadiag TP FP FN TN, study(ID_new) index_test(test)}{p_end}
+{phang2}{cmd:. nmadiag TP FP FN TN, study(study) index_test(test)}{p_end}
 {phang2}{cmd:. nmadiag networkmap}{p_end}
 {phang2}{cmd:. nmadiag forest}{p_end}
 {phang2}{cmd:. nmadiag sroc}{space 13}(summary ROC value at Se = Sp, from the pooled DOR){p_end}
@@ -556,8 +617,8 @@ press it after the command has finished, not while it is running. To undo:
 {phang2}{cmd:. nmadiag incons}{p_end}
 {phang2}{cmd:. nmadiag model}{space 12}(or press F9){p_end}
 
-{pstd}One test only (a single-test meta-analysis), e.g. PHQ-9{p_end}
-{phang2}{cmd:. nmadiag TP FP FN TN if test==1, study(ID_new) index_test(test)}{p_end}
+{pstd}One test only (a single-test meta-analysis), e.g. Test A{p_end}
+{phang2}{cmd:. nmadiag TP FP FN TN if test==1, study(study) index_test(test)}{p_end}
 {phang2}{cmd:. nmadiag hsroc}{p_end}
 {phang2}{cmd:. nmadiag fagan, index_test(1)}{p_end}
 
@@ -613,7 +674,7 @@ does not depend on the test's code: the test-by-result groups are always numbere
 {synopt:{cmd:r(rankprob)}}probability of each rank ({opt rank}){p_end}
 
 {p2col 5 20 24 2: Macros}{p_end}
-{synopt:{cmd:r(model)}}{cmd:ris}, {cmd:ri}, {cmd:study} or {cmd:dor}{p_end}
+{synopt:{cmd:r(model)}}{cmd:dor} (default), {cmd:ris}, {cmd:ri} or {cmd:study}{p_end}
 {synopt:{cmd:r(tests)}}test codes{p_end}
 {synopt:{cmd:r(testlabels)}}test labels{p_end}
 
