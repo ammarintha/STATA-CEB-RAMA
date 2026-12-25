@@ -17,7 +17,7 @@ d
 d  Example data (simulated): nmadiag_example.dta. Get it with
 d  net get nmadiag, from("https://raw.githubusercontent.com/ammarintha/STATA-CEB-RAMA/main/nmadiag/")
 d
-d  Version 0.9.29  25dec2026
+d  Version 0.9.34  25dec2026
 d  Author: Ammarin Thakkinstian, Mahidol University, Thailand
 d
 f nmadiag.ado

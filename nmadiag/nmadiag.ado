@@ -1,4 +1,4 @@
-*! nmadiag 0.9.29  25dec2026
+*! nmadiag 0.9.34  25dec2026
 *! Author: Ammarin Thakkinstian
 *! Network meta-analysis of diagnostic test accuracy from study-level 2x2 tables
 *! Packages the pseudo-IPD (expand) + melogit workflow of the Diagnostic NMA do-files
@@ -59,6 +59,7 @@ program define nmadiag, rclass
     * clear stored results from an earlier run (used by nmadiag fagan)
     capture matrix drop nmadiag_lr
     capture matrix drop nmadiag_dor
+    capture matrix drop nmadiag_pair
     capture matrix drop nmadiag_ss
     capture matrix drop nmadiag_n
     capture matrix drop nmadiag_lnb
@@ -71,7 +72,7 @@ program define nmadiag, rclass
         STudy(varname) index_test(varname numeric)    ///
         [ MODel(string)                               ///
           INCONsistency NETworkmap FORest RANK        ///
-          REPs(integer 5000) SEED(string)             ///
+          REPs(integer 5000) SEED(string) COEF        ///
           SAVEIPD(string) SAVEDOR(string) REPLACE     ///
           noLRtest noHSROC SUMmary(string) AUC(string) Level(cilevel) NOLOG LOG MEOPTions(string) ]
 
@@ -81,12 +82,13 @@ program define nmadiag, rclass
     * model(): accept the long names with or without comma/hyphens
     local m = lower(subinstr(subinstr(subinstr(`"`model'"', ",", "", .), "-", "", .), " ", "", .))
     local isdefault = ("`m'" == "")
-    if inlist("`m'", "", "dor")                                          local model "dor"
+    * names: risxstudy (default; old name dor), ris (old long form
+    * random-intercept random-slope), ri (old long form random-intercept)
+    if inlist("`m'", "", "risxstudy", "dor")                             local model "risxstudy"
     else if inlist("`m'", "randominterceptrandomslope", "ris", "original") local model "ris"
     else if inlist("`m'", "randomintercept", "ri")                       local model "ri"
-    else if inlist("`m'", "study")                                       local model "study"
     else {
-        di as err "model() must be {bf:dor} (default), {bf:random-intercept random-slope}, {bf:random-intercept} or {bf:study}"
+        di as err "model() must be {bf:risxstudy} (default), {bf:ris} or {bf:ri}"
         exit 198
     }
     * summary(): any of sens spec lrp lrn hsroc, or all (default = all)
@@ -185,10 +187,8 @@ program define nmadiag, rclass
     * one test (e.g. if test==1): a single-test meta-analysis; the
     * network-only parts (relative DOR, rank, inconsistency, map) are skipped
     local single = (`K' == 1)
-    if `single' & "`model'" == "dor" {
-        di as txt "(one test: model(dor) is the same as model(study); model(study) is used)"
-        local model study
-    }
+    * with one test the test x study level is the study level
+    local onelevel = (`single' & "`model'" == "risxstudy")
     local vlab : value label `index_test'
     local j 0
     foreach t of local tcodes {
@@ -293,10 +293,6 @@ program define nmadiag, rclass
         label var test_result "group(test Result)"
     }
     local nipd = _N
-    if `"`saveipd'"' != "" {
-        quietly save `"`saveipd'"', `replace'
-        di as txt "(pseudo-IPD saved to " as res `"`saveipd'"' as txt ")"
-    }
 
     * ---------------------------------------------------------------
     * Mixed-effects logistic model
@@ -304,10 +300,10 @@ program define nmadiag, rclass
     *             (the original do-file's model; test_result is the
     *              group(test Result) code, entered as a numeric slope)
     *   ri      : melogit Depression i.test_result || study:
-    *   study   : random study intercept + random slope on Result (0/1)
-    *   dor     : random study intercept + random slope on Result per
-    *             study and test (default since 0.9.28)
-    * For study/dor the fixed part is cell-means coded (two indicators per
+    *   risxstudy: random study intercept + random slope on Result (0/1)
+    *             per test x study (default since 0.9.28; old name dor);
+    *             with one test, the slope is at the study level
+    * For risxstudy the fixed part is cell-means coded (two indicators per
     * test, no constant), a reparameterisation of i.test_result.
     * ld`j' holds the expression for the log DOR of test j.
     * ---------------------------------------------------------------
@@ -342,18 +338,26 @@ program define nmadiag, rclass
             local ld`j' "_b[_dt_r`j']"
         }
         local fixcmd "`fixcmd', noconstant"
-        if "`model'" == "study" {
+        if `onelevel' {
             local recmd "|| study: Result"
-            local mdesc "random intercept (study) + random slope on positive index test (study)"
-            local lrlab "random-intercept+random-DOR (study) vs random-intercept"
+            local mdesc "random intercept (study) + random slope of Result (test x study; one test, so study)"
+            local lrlab "random-intercept+random-slope of Result (test x study) vs random-intercept"
         }
         else {
             quietly egen long _dt_stt = group(study test)
             local recmd "|| study: || _dt_stt: Result, noconstant"
-            local mdesc "random intercept (study) + random DOR (study x test)"
-            local lrlab "random-intercept+random-DOR (study x test) vs random-intercept"
+            local mdesc "random intercept (study) + random slope of Result (test x study)"
+            local lrlab "random-intercept+random-slope of Result (test x study) vs random-intercept"
         }
     }
+    * pseudo-IPD saved after the model variables (_dt_*) are made, so the
+    * melogit command shown by nmadiag model runs on the saved file
+    if `"`saveipd'"' != "" {
+        quietly save `"`saveipd'"', `replace'
+        di as txt "(pseudo-IPD saved to " as res `"`saveipd'"' as txt ")"
+        global NMADIAG_m_ipd `"`saveipd'"'
+    }
+    else global NMADIAG_m_ipd
     * global melogit options go after the last random-effects equation
     if strpos("`recmd'", ",") local comma
     else                      local comma ","
@@ -363,8 +367,8 @@ program define nmadiag, rclass
         di as err "options log and nolog may not be combined"
         exit 198
     }
-    if "`model'" == "dor" & `"`meoptions'"' == "" {
-        di _n as txt "(model(dor) has two random-effect levels and can take several minutes;" ///
+    if "`model'" == "risxstudy" & !`onelevel' & `"`meoptions'"' == "" {
+        di _n as txt "(model(risxstudy) has two random-effect levels and can take several minutes;" ///
            _n "  for a faster fit add {cmd:meoptions(intmethod(laplace))}, see {help nmadiag##speed:help nmadiag})"
     }
     if "`log'" == "" {
@@ -449,16 +453,6 @@ program define nmadiag, rclass
     global NMADIAG_level  `level'
     global NMADIAG_K      `K'
 
-    di _n as txt "Diagnostic odds ratio by test"
-    di as txt "{hline 20}{c TT}{hline 42}"
-    di as txt %19s "Test" " {c |}" %9s "DOR" %22s "[`cilab' conf. interval]" %9s "P>|z|"
-    di as txt "{hline 20}{c +}{hline 42}"
-    forvalues j = 1/`K' {
-        di as txt %19s abbrev("`lab`j''", 19) " {c |}" ///
-           as res %9.2f `DOR'[`j',3] "   " %9.2f `DOR'[`j',4] " " %9.2f `DOR'[`j',5] ///
-           "  " %7.3f `DOR'[`j',6]
-    }
-    di as txt "{hline 20}{c BT}{hline 42}"
 
     * ---------------------------------------------------------------
     * Pairwise relative DOR (test i vs test j, i < j)
@@ -469,10 +463,6 @@ program define nmadiag, rclass
     matrix colnames `PAIR' = lnRDOR se RDOR lb ub z p
     local prn
     local r 0
-    di _n as txt "Relative DOR"
-    di as txt "{hline 30}{c TT}{hline 42}"
-    di as txt %29s "Comparison" " {c |}" %9s "RDOR" %22s "[`cilab' conf. interval]" %9s "P>|z|"
-    di as txt "{hline 30}{c +}{hline 42}"
     forvalues i = 1/`=`K'-1' {
         forvalues j = `=`i'+1'/`K' {
             local ++r
@@ -485,16 +475,12 @@ program define nmadiag, rclass
             matrix `PAIR'[`r',6] = r(estimate)/r(se)
             matrix `PAIR'[`r',7] = r(p)
             local prn `prn' t`code`i''_vs_t`code`j''
-            local cmp = abbrev("`lab`i''", 13) + " vs " + abbrev("`lab`j''", 12)
-            di as txt %29s "`cmp'" " {c |}" ///
-               as res %9.2f `PAIR'[`r',3] "   " %9.2f `PAIR'[`r',4] " " %9.2f `PAIR'[`r',5] ///
-               "  " %7.3f `PAIR'[`r',7]
         }
     }
-    di as txt "{hline 30}{c BT}{hline 42}"
     matrix rownames `PAIR' = `prn'
+    matrix nmadiag_pair = `PAIR'
     }
-    else di _n as txt "(one test: relative DORs between tests do not apply)"
+    _nmadiag_tables, `coef'
 
     * ---------------------------------------------------------------
     * Ranking: SUCRA from the joint normal of the K log DORs
@@ -847,11 +833,132 @@ program define nmadiag, rclass
     }
     if "`forest'" != "" nmadiag_forest
 
-    di _n as txt "melogit results stored as {stata estimates replay _nmadiag:_nmadiag}"
+    di _n as txt "melogit results (coefficients) stored as {stata estimates replay _nmadiag:_nmadiag}"
     * F9 shows the model of this run (only if the user has not defined F9)
-    if `"$F9"' == "" global F9 "nmadiag model;"
+    _nmadiag_setf9
     if `"$F9"' == "nmadiag model;" di as txt "Press F9 to see the melogit model (or click {stata nmadiag model:nmadiag model})"
     else di as txt "Click {stata nmadiag model:nmadiag model} to see the melogit model (F9 is in use)"
+end
+
+* ===================================================================
+* F9 = nmadiag model, unless the user set F9 to something of their own.
+* A command left on F9 by the network package (mvmeta/metareg on
+* _trtdiff_* or _y* variables) is not the user's and does not run on
+* the user's data, so nmadiag takes F9 back from it.
+* ===================================================================
+program define _nmadiag_setf9
+    local f9 `"$F9"'
+    local netf9 = strpos(`"`f9'"', "_trtdiff") | strpos(`"`f9'"', "mvmeta _y") | ///
+                  strpos(`"`f9'"', "metareg _y") | strpos(`"`f9'"', "_des_")
+    if `"`f9'"' == "" | `netf9' global F9 "nmadiag model;"
+end
+
+* run a network command; afterwards put back F7, F8 and F9 as they were
+* (network stores its own mvmeta/metareg command there, which uses
+* nmadiag's temporary data and gives r(111) on the user's data)
+program define _nmadiag_netrun
+    local f7 `"$F7"'
+    local f8 `"$F8"'
+    local f9 `"$F9"'
+    capture noisily `0'
+    local rc = _rc
+    * keep the command network stored, so nmadiag incons can print it
+    global NMADIAG_net_f9 `"$F9"'
+    global F7 `"`f7'"'
+    global F8 `"`f8'"'
+    global F9 `"`f9'"'
+    _nmadiag_setf9
+    if `rc' exit `rc'
+end
+
+* ===================================================================
+* DOR and relative DOR tables of the last run (no refitting)
+*   default: DOR scale (exp); coef: coefficients (log DOR, SE, CI)
+*   (option coef of the main command)
+* ===================================================================
+program define _nmadiag_tables
+    syntax [, coef]
+    capture confirm matrix nmadiag_dor
+    if _rc | "$NMADIAG_codes" == "" {
+        di as err "this needs a previous {cmd:nmadiag} run in this session; run {cmd:nmadiag} first."
+        exit 301
+    }
+    tempname D P
+    matrix `D' = nmadiag_dor
+    local K = rowsof(`D')
+    local rn `"$NMADIAG_labels"'
+    local cilab "$NMADIAG_level%"
+    local z = invnormal(1 - (1 - $NMADIAG_level/100)/2)
+    forvalues j = 1/`K' {
+        local lab`j' : word `j' of `rn'
+    }
+    if "`coef'" != "" {
+        di _n as txt "log DOR by test (coefficients)"
+        di as txt "{hline 20}{c TT}{hline 51}"
+        di as txt %19s "Test" " {c |}" %9s "Coef." %9s "Std. err." %22s "[`cilab' conf. interval]" %9s "P>|z|"
+        di as txt "{hline 20}{c +}{hline 51}"
+        forvalues j = 1/`K' {
+            local b = `D'[`j',1]
+            local s = `D'[`j',2]
+            di as txt %19s abbrev("`lab`j''", 19) " {c |}" ///
+               as res %9.4f `b' %9.4f `s' "   " %9.4f `b'-`z'*`s' " " %9.4f `b'+`z'*`s' ///
+               "  " %7.3f `D'[`j',6]
+        }
+        di as txt "{hline 20}{c BT}{hline 51}"
+    }
+    else {
+        di _n as txt "Diagnostic odds ratio by test"
+        di as txt "{hline 20}{c TT}{hline 42}"
+        di as txt %19s "Test" " {c |}" %9s "DOR" %22s "[`cilab' conf. interval]" %9s "P>|z|"
+        di as txt "{hline 20}{c +}{hline 42}"
+        forvalues j = 1/`K' {
+            di as txt %19s abbrev("`lab`j''", 19) " {c |}" ///
+               as res %9.2f `D'[`j',3] "   " %9.2f `D'[`j',4] " " %9.2f `D'[`j',5] ///
+               "  " %7.3f `D'[`j',6]
+        }
+        di as txt "{hline 20}{c BT}{hline 42}"
+    }
+    capture confirm matrix nmadiag_pair
+    if _rc {
+        di _n as txt "(one test: relative DORs between tests do not apply)"
+    }
+    else {
+        matrix `P' = nmadiag_pair
+        local r 0
+        if "`coef'" != "" {
+            di _n as txt "log relative DOR (coefficient differences)"
+            di as txt "{hline 30}{c TT}{hline 51}"
+            di as txt %29s "Comparison" " {c |}" %9s "Coef." %9s "Std. err." %22s "[`cilab' conf. interval]" %9s "P>|z|"
+            di as txt "{hline 30}{c +}{hline 51}"
+        }
+        else {
+            di _n as txt "Relative DOR"
+            di as txt "{hline 30}{c TT}{hline 42}"
+            di as txt %29s "Comparison" " {c |}" %9s "RDOR" %22s "[`cilab' conf. interval]" %9s "P>|z|"
+            di as txt "{hline 30}{c +}{hline 42}"
+        }
+        forvalues i = 1/`=`K'-1' {
+            forvalues j = `=`i'+1'/`K' {
+                local ++r
+                local cmp = abbrev("`lab`i''", 13) + " vs " + abbrev("`lab`j''", 12)
+                if "`coef'" != "" {
+                    local b = `P'[`r',1]
+                    local s = `P'[`r',2]
+                    di as txt %29s "`cmp'" " {c |}" ///
+                       as res %9.4f `b' %9.4f `s' "   " %9.4f `b'-`z'*`s' " " %9.4f `b'+`z'*`s' ///
+                       "  " %7.3f `P'[`r',7]
+                }
+                else {
+                    di as txt %29s "`cmp'" " {c |}" ///
+                       as res %9.2f `P'[`r',3] "   " %9.2f `P'[`r',4] " " %9.2f `P'[`r',5] ///
+                       "  " %7.3f `P'[`r',7]
+                }
+            }
+        }
+        if "`coef'" != "" di as txt "{hline 30}{c BT}{hline 51}"
+        else              di as txt "{hline 30}{c BT}{hline 42}"
+    }
+    if "`coef'" != "" di as txt "(exp(Coef.) = DOR or relative DOR)"
 end
 
 * ===================================================================
@@ -871,6 +978,13 @@ program define nmadiag_model
     di as txt "{hline 72}"
     di as txt "melogit model: " as res "$NMADIAG_m_mecmd"
     di as txt "               (study = $NMADIAG_m_study; Depression = reference positive)"
+    if `"$NMADIAG_m_ipd"' != "" {
+        di as txt "               (runs on the saved pseudo-IPD: " as res `"use "$NMADIAG_m_ipd", clear"' as txt ")"
+    }
+    else {
+        di as txt "               (variables made by nmadiag inside the run; to rerun this command"
+        di as txt "                yourself, add saveipd(filename) to nmadiag and use that file)"
+    }
     di as txt "Command      : " as res `"$NMADIAG_m_cmdline"'
     di as txt "Model        : " as res "$NMADIAG_m_desc"
     di as txt "Default model: " as res "`isdef'"
@@ -1353,7 +1467,7 @@ program define _nmadiag_netdata
     quietly use `tf', clear
     di _n as txt "{hline 72}"
     di as txt "Study-level log DOR vs dummy reference node 0 (network package)"
-    network import, study(study) treat(t1 t2) effect(logDOR) stderr(se) ref(0)
+    _nmadiag_netrun network import, study(study) treat(t1 t2) effect(logDOR) stderr(se) ref(0)
 end
 
 program define nmadiag_netmap
@@ -1361,17 +1475,24 @@ program define nmadiag_netmap
     syntax
     preserve
     _nmadiag_netdata
-    network map
+    _nmadiag_netrun network map
     restore
 end
 
 program define nmadiag_incons, rclass
     version 16
-    syntax
+    syntax [, SAVEnet(string) REPLACE]
     preserve
     _nmadiag_netdata
-    network meta c, force eform
-    network meta i, force
+    _nmadiag_netrun network meta c, force eform
+    local cmd_c `"$NMADIAG_net_f9"'
+    _nmadiag_netrun network meta i, force
+    local cmd_i `"$NMADIAG_net_f9"'
+    * savenet(): the network-format data with the variables that the
+    * network package made, so its commands can be rerun by the user
+    if `"`savenet'"' != "" {
+        quietly save `"`savenet'"', `replace'
+    }
 
     * joint test of the design-by-treatment interaction terms
     local inc
@@ -1392,6 +1513,20 @@ program define nmadiag_incons, rclass
         di _n as txt "Design-by-treatment inconsistency: p = " as res %6.4f r(p)
     }
     restore
+    return local cmd_c `"`cmd_c'"'
+    return local cmd_i `"`cmd_i'"'
+    di _n as txt "(F9 kept as " as res `"$F9"' as txt "; the network package's own commands are below)"
+    di as txt "Consistency model  : " as res `"`cmd_c'"'
+    di as txt "Inconsistency model: " as res `"`cmd_i'"'
+    if `"`savenet'"' != "" {
+        di as txt "To rerun them: " as res `"use "`savenet'", clear"' ///
+           as txt ", then the command above"
+        di as txt "(network data saved to " as res `"`savenet'"' as txt ")"
+    }
+    else {
+        di as txt "They run only on the network data; to rerun them yourself use"
+        di as txt "  {cmd:nmadiag incons, savenet(}{it:filename}{cmd:)} and {cmd:use} that file."
+    }
 end
 
 * ===================================================================
